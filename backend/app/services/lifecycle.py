@@ -1,0 +1,182 @@
+"""Complaint lifecycle rules: IDs, translation validity, publish checks and status changes."""
+import hashlib
+import json
+import logging
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ..db import utcnow
+from ..models import (
+    ARCHIVED, DRAFT, PUBLISHED, UNPUBLISHED,
+    Complaint, ComplaintSequence, DefectivePart, PublicationEvent,
+)
+
+log = logging.getLogger("lifecycle")
+
+# What a part's translation is built from. The order and the values are the same as before parts existed
+# (the part's own fields stand in for the old complaint-level ones), so approvals made earlier stay valid.
+# Plant is passed to Claude as context but is not part of the hash: renaming a plant must not withdraw approvals.
+HASH_ALWAYS = 10  # the first ten values are always counted; the trailing ones only when filled in
+
+
+def next_complaint_code(db: Session, year: int) -> str:
+    """Allocate the next CMP-YYYY-NNNN code. The row lock makes it safe under concurrency."""
+    stmt = select(ComplaintSequence).where(ComplaintSequence.year == year).with_for_update()
+    seq = db.execute(stmt).scalar_one_or_none()
+    if seq is None:
+        try:
+            with db.begin_nested():
+                db.add(ComplaintSequence(year=year, last_number=0))
+        except IntegrityError:
+            pass  # created by a concurrent request
+        seq = db.execute(stmt).scalar_one()
+    seq.last_number += 1
+    return f"CMP-{year}-{seq.last_number:04d}"
+
+
+def source_hash(c: Complaint, part: DefectivePart) -> str:
+    values = [str(v or "").strip() for v in (
+        part.description, c.customer_requirements, c.part_name, c.part_number, c.drawing_number, c.batch_number,
+        c.material, part.defect_category, c.quantity_supplied, part.quantity_rejected,
+        c.machine_number, part.part_number)]
+    while len(values) > HASH_ALWAYS and not values[-1]:
+        values.pop()
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
+LANGS = ("ta", "hi")  # ta = Tamil (default), hi = Hindi
+
+
+def rows_of(part: DefectivePart, lang: str):
+    return part.hindi_translations if lang == "hi" else part.translations
+
+
+def text_of(t) -> str:
+    return t.hindi_text if hasattr(t, "hindi_text") else t.tamil_text
+
+
+def current_for(part: DefectivePart, lang: str = "ta"):
+    rows = rows_of(part, lang)
+    return rows[-1] if rows else None
+
+
+def translation_state(c: Complaint, part: DefectivePart, lang: str = "ta") -> str:
+    """none | draft | approved | stale (approved text no longer matches the English)."""
+    t = current_for(part, lang)
+    if not t or not text_of(t).strip():
+        return "none"
+    if t.source_hash != source_hash(c, part):
+        return "stale"
+    return "approved" if t.is_approved else "draft"
+
+
+def approved_translation(c: Complaint, part: DefectivePart, lang: str = "ta"):
+    """Latest approved text that still matches the English. This is what the TV shows."""
+    h = source_hash(c, part)
+    for t in reversed(rows_of(part, lang)):
+        if t.is_approved and t.source_hash == h and text_of(t).strip():
+            return t
+    return None
+
+
+def overall_state(c: Complaint, lang: str = "ta") -> str:
+    """One state for the whole complaint: none | draft | approved | stale | partial."""
+    states = [translation_state(c, p, lang) for p in c.parts]
+    if not states or all(x == "none" for x in states):
+        return "none"
+    if all(x == "approved" for x in states):
+        return "approved"
+    if "stale" in states:
+        return "stale"
+    if any(x == "approved" for x in states) or "none" in states:
+        return "partial"
+    return "draft"
+
+
+def _content_problems(c: Complaint) -> list[str]:
+    if not c.parts:
+        return ["Add at least one defective part."]
+    problems = []
+    for i, p in enumerate(c.parts, 1):
+        if not (p.description or "").strip():
+            problems.append(f"Part {i}: the defect description is required.")
+    return problems  # photographs, videos and translations are optional
+
+
+def publish_blockers(c: Complaint) -> list[str]:
+    """Rules for the Publish action. Media and translations are optional: the TV shows the English
+    details, and adds Hindi / Tamil only when approved and media only when it exists."""
+    problems = _content_problems(c)
+    if c.status_code == ARCHIVED:
+        problems.append("Restore the complaint from the archive first.")
+    return problems
+
+
+def display_blockers(c: Complaint) -> list[str]:
+    """Rules a published complaint must keep meeting."""
+    return _content_problems(c)
+
+
+def record_event(db: Session, c: Complaint, action: str, admin_id: int | None,
+                 from_status: str | None = None, to_status: str | None = None, note: str | None = None):
+    db.add(PublicationEvent(complaint_id=c.id, action=action, from_status=from_status,
+                            to_status=to_status, note=note, admin_id=admin_id))
+
+
+def change_status(db: Session, c: Complaint, new_status: str, admin_id: int | None, action: str,
+                  note: str | None = None) -> None:
+    old, now = c.status_code, utcnow()
+    c.status_code = new_status
+    if new_status == PUBLISHED:
+        c.published_at = now
+    elif new_status == UNPUBLISHED:
+        c.unpublished_at = now
+    elif new_status == ARCHIVED:
+        c.archived_at = now
+    c.updated_by_id = admin_id
+    record_event(db, c, action, admin_id, old, new_status, note)
+    log.info("complaint %s: %s %s -> %s %s", c.complaint_code, action, old, new_status, note or "")
+
+
+def enforce_published_invariants(db: Session, c: Complaint, admin_id: int | None) -> str | None:
+    """A published complaint that no longer meets the rules is taken off the display."""
+    if c.status_code != PUBLISHED:
+        return None
+    problems = display_blockers(c)
+    if not problems:
+        return None
+    note = "Removed from display automatically: " + " ".join(problems)
+    change_status(db, c, UNPUBLISHED, admin_id, "auto_unpublished", note[:500])
+    return note
+
+
+def revoke_approval_if_changed(db: Session, c: Complaint, admin_id: int | None, parts=None) -> bool:
+    """Withdraw approvals whose English source changed. Only the given parts are checked (default: all)."""
+    changed = False
+    for part in (c.parts if parts is None else parts):
+        for lang in LANGS:
+            t = current_for(part, lang)
+            if t and t.is_approved and t.source_hash != source_hash(c, part):
+                t.is_approved = False
+                t.revoked_at = utcnow()
+                t.revoked_reason = "English complaint details were edited"
+                name = "Hindi" if lang == "hi" else "Tamil"
+                record_event(db, c, "tamil_approval_revoked" if lang == "ta" else "hindi_approval_revoked",
+                             admin_id, note=f"{name}: {t.revoked_reason} ({part_label(c, part)})")
+                changed = True
+    return changed
+
+
+def part_label(c: Complaint, part: DefectivePart) -> str:
+    n = next((i for i, p in enumerate(c.parts, 1) if p.id == part.id), 0)
+    return f"Part {n}" + (f", {part.part_number}" if part.part_number else "")
+
+
+STATUS_ROWS = [
+    (DRAFT, "Draft", False),
+    (PUBLISHED, "Published", True),
+    (UNPUBLISHED, "Unpublished", False),
+    (ARCHIVED, "Archived", False),
+]

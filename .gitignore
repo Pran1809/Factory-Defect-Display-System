@@ -1,0 +1,29 @@
+node_modules/
+backend/.venv/
+backend/.env
+backend/data/
+backend/uploads/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Runtime logs
+logs/
+*.log
+
+# Generated frontend build
+frontend/dist/
+
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Dependencies
+**/node_modules/
+**/.venv/

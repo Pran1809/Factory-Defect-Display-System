@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState } from 'react'
+import { api, fmtDateTime } from '../api'
+import { useToast } from './Toast'
+import { TranslationPill } from './Status'
+
+const COPY = {
+  ta: { name: 'Tamil', base: 'translation', field: 'tamil_text', key: 'translation', state: 'translation_state', lang: 'ta', cls: 'ta' },
+  hi: { name: 'Hindi', base: 'hindi', field: 'hindi_text', key: 'hindi_translation', state: 'hindi_translation_state', lang: 'hi', cls: 'hi' },
+}
+
+/**
+ * Hindi or Tamil explanation of ONE defective part: generate, edit, save a draft, approve.
+ * A failure here never blocks publishing; the display just skips a language that has no approved text.
+ */
+export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, partDirty }) {
+  const c = COPY[lang]
+  const toast = useToast()
+  const stored = part[c.key]
+  const state = part[c.state] || 'none'
+  const [text, setText] = useState(stored?.[c.field] || '')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState(null)
+  const [warnings, setWarnings] = useState([])
+  const lastId = useRef(stored?.id ?? null)
+  const area = useRef(null)
+  const path = `/api/admin/parts/${part.id}/${c.base}`
+
+  // Replace the box only when the stored text is a different version (keeps unsaved typing otherwise).
+  useEffect(() => {
+    const id = stored?.id ?? null
+    if (id !== lastId.current) { setText(stored?.[c.field] || ''); lastId.current = id }
+  }, [stored?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dirty = text.trim() !== (stored?.[c.field] || '').trim()
+
+  const run = async (kind, fn) => {
+    setBusy(kind)
+    try { await fn() } catch (e) { return e } finally { setBusy('') }
+    return null
+  }
+
+  const generate = async () => {
+    if (partDirty && !(await ensureSaved())) return
+    setError(null); setWarnings([])
+    const e = await run('generate', async () => {
+      const d = await api(`${path}/generate`, { method: 'POST', timeout: 150000 })
+      onDetail(d)
+      setWarnings(d.warnings || [])
+      toast(`${c.name} explanation generated. Review it, then approve.`)
+      setTimeout(() => area.current?.focus(), 50)
+    })
+    if (e) setError({ message: e.message, retryable: e.body?.retryable ?? e.status === 0 })
+  }
+  const save = async () => {
+    const e = await run('save', async () => {
+      onDetail(await api(path, { method: 'PUT', json: { [c.field]: text } }))
+      toast(`${c.name} draft saved. It still needs approval.`)
+    })
+    if (e) toast(e.message, 'error')
+  }
+  const approve = async () => {
+    const e = await run('approve', async () => {
+      onDetail(await api(`${path}/approve`, { method: 'POST', json: { [c.field]: text } }))
+      setWarnings([])
+      toast(`${c.name} explanation approved`)
+    })
+    if (e) toast(e.message, 'error')
+  }
+
+  return (
+    <div className="expl">
+      <div className="expl-head">
+        <strong>{c.name}</strong>
+        <TranslationPill state={state} lang={lang} />
+      </div>
+      <div className="expl-tools">
+        <button type="button" className="btn btn-sm" onClick={generate} disabled={!!busy}>
+          {busy === 'generate' ? 'Generating…' : stored ? 'Regenerate' : 'Generate'}
+        </button>
+        {partDirty && <span className="muted small">Part changes are saved first.</span>}
+      </div>
+      {busy === 'generate' && <div className="progress-note" role="status"><span className="spinner" aria-hidden="true" />Writing {c.name}. This takes 10 to 40 seconds.</div>}
+      {error && (
+        <div className="callout callout-reject" role="alert">
+          <strong>{c.name} was not generated.</strong> {error.message}
+          <div className="callout-actions">
+            {error.retryable && <button type="button" className="btn btn-sm" onClick={generate}>Retry</button>}
+            <button type="button" className="btn btn-sm" onClick={() => { setError(null); area.current?.focus() }}>Type it manually</button>
+          </div>
+        </div>
+      )}
+      {state === 'stale' && <div className="callout callout-amber">The English changed after this was written. Regenerate or correct it, then approve again.</div>}
+      {warnings.length > 0 && <div className="callout callout-amber"><strong>Check before approving</strong><ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}
+      <textarea ref={area} lang={c.lang} className={`${c.cls} tamil-area`} rows={7} value={text} aria-label={`${c.name} explanation text`}
+        onChange={(e) => setText(e.target.value)} disabled={busy === 'generate'} />
+      <div className="expl-actions">
+        {stored?.is_approved && !dirty && state === 'approved' && <span className="muted small">Approved {fmtDateTime(stored.approved_at)}</span>}
+        {dirty && <span className="muted small">Edited, not saved</span>}
+        <button type="button" className="btn btn-sm" onClick={save} disabled={!dirty || !text.trim() || !!busy}>{busy === 'save' ? 'Saving…' : 'Save draft'}</button>
+        <button type="button" className="btn btn-sm btn-pass" onClick={approve}
+          disabled={!text.trim() || !!busy || partDirty || (state === 'approved' && !dirty)}
+          title={partDirty ? 'Save the part first' : undefined}>
+          {busy === 'approve' ? 'Approving…' : state === 'approved' && !dirty ? 'Approved' : `Approve ${c.name}`}
+        </button>
+      </div>
+    </div>
+  )
+}

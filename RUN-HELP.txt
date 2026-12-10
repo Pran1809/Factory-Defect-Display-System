@@ -1,0 +1,35 @@
+DEFECT DISPLAY - HOW TO START IT
+================================
+
+1. Double-click RUN-APPLICATION.bat
+   - First time: it checks Python, installs packages, asks for your MySQL root
+     password (typed hidden, never saved), creates the database, runs the tests,
+     starts the server and opens Chrome.
+   - Next times: it only starts the server (about 10 seconds).
+
+2. Open:
+   Admin:       http://localhost:8000/admin   (first sign-in: admin / admin123)
+   TV display:  http://localhost:8000/display
+   API docs:    http://localhost:8000/docs
+
+3. To stop the server: double-click STOP-APPLICATION.bat
+
+IF WINDOWS BLOCKS THE .BAT FILE (Smart App Control / SmartScreen)
+-----------------------------------------------------------------
+Use the PowerShell alternative (does not change any security setting):
+  1. Open the defect-display folder in File Explorer.
+  2. Click the address bar, type  powershell  and press Enter.
+  3. Paste this line and press Enter:
+       powershell -NoProfile -ExecutionPolicy Bypass -File .\RUN-APPLICATION.ps1
+
+OPTIONS (add after the command, or after RUN-APPLICATION.bat in a terminal)
+  -Reconfigure   ask for the MySQL admin password again and rewrite backend\.env
+  -RunTests      run the automated tests again
+  -SkipTests     skip the tests
+  -NoBrowser     do not open Chrome at the end
+
+LOGS
+  logs\setup-latest.log    every setup step (no passwords or keys)
+  logs\server.log          the running server's log
+  logs\verify-report.txt   live checks of admin, display, docs, database, WebSocket
+  logs\status.json         summary of the last run

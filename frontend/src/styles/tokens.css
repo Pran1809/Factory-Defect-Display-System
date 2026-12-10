@@ -1,0 +1,65 @@
+:root {
+  /* Machined-aluminium palette */
+  --paper: #F4F5F7;
+  --surface: #FFFFFF;
+  --ink: #15171A;
+  --steel: #68707A;
+  --steel-2: #949BA4;
+  --line: #DCE0E5;
+  --line-soft: #EAECEF;
+  --graphite: #1B1E22;
+  --graphite-2: #262A30;
+  --graphite-line: #383D45;
+
+  /* The only two saturated colours: they carry meaning */
+  --pass: #1FA24F;
+  --pass-soft: #E4F4EA;
+  --pass-on-dark: #2FC266;
+  --reject: #DD3226;
+  --reject-soft: #FCE7E5;
+  --reject-on-dark: #FF4D40;
+  --amber: #B7791F;
+  --amber-soft: #FBF1DF;
+  --focus: #2B6FD6;
+
+  --font: 'Instrument Sans Variable', 'Segoe UI', system-ui, sans-serif;
+  --font-ta: 'Noto Sans Tamil Variable', 'Nirmala UI', 'Latha', sans-serif;
+  --font-hi: 'Noto Sans Devanagari Variable', 'Nirmala UI', 'Mangal', sans-serif;
+
+  /* Type scale (1.25 ratio) */
+  --t-xs: 0.8rem;
+  --t-sm: 0.875rem;
+  --t-md: 1rem;
+  --t-lg: 1.25rem;
+  --t-xl: 1.563rem;
+  --t-2xl: 1.953rem;
+  --t-3xl: 2.441rem;
+
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 18px;
+  --shadow-pop: 0 18px 50px -12px rgba(21, 23, 26, 0.28);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'tnum' 1;
+}
+:lang(ta), .ta { font-family: var(--font-ta); line-height: 1.75; }
+:lang(hi), .hi { font-family: var(--font-hi); line-height: 1.75; }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: inherit; }
+:focus-visible { outline: 2.5px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+img { display: block; max-width: 100%; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

@@ -1,0 +1,213 @@
+"""Administrator complaint management: list, create, edit, lifecycle. Parts, media and translations live in
+parts.py and media.py."""
+import logging
+from datetime import date, datetime
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import exists, func, or_, select
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+from ..db import get_db
+from ..models import (
+    ARCHIVED, DRAFT, MULTIPLE, PUBLISHED, SINGLE, UNPUBLISHED,
+    Complaint, DefectivePart,
+)
+from ..schemas import ComplaintIn, ComplaintUpdate
+from ..security import require_admin
+from ..serializers import complaint_detail, complaint_summary, event_json
+from ..services import storage
+from ..services.lifecycle import (
+    change_status, next_complaint_code, publish_blockers, record_event, revoke_approval_if_changed,
+)
+from ..services.realtime import hub
+from .common import err, finish, load, load_options, touch
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+log = logging.getLogger("complaints")
+
+
+# ---------------------------------------------------------------- dashboard
+
+@router.get("/stats")
+def stats(db: Session = Depends(get_db), admin=Depends(require_admin)):
+    rows = dict(db.execute(select(Complaint.status_code, func.count()).group_by(Complaint.status_code)).all())
+    return {"total": sum(rows.values()), "published": rows.get(PUBLISHED, 0),
+            "pending": rows.get(DRAFT, 0) + rows.get(UNPUBLISHED, 0), "archived": rows.get(ARCHIVED, 0)}
+
+
+@router.get("/defect-categories")
+def defect_categories(db: Session = Depends(get_db), admin=Depends(require_admin)):
+    rows = db.execute(select(DefectivePart.defect_category).where(DefectivePart.defect_category.is_not(None))
+                      .distinct().order_by(DefectivePart.defect_category)).scalars().all()
+    return [r for r in rows if r]
+
+
+@router.get("/plants")
+def plants(db: Session = Depends(get_db), admin=Depends(require_admin)):
+    rows = db.execute(select(Complaint.plant).where(Complaint.plant.is_not(None)).distinct()
+                      .order_by(Complaint.plant)).scalars().all()
+    return [r for r in rows if r]
+
+
+@router.get("/upload-limits")
+def upload_limits(admin=Depends(require_admin)):
+    """What the upload screens enforce on the browser side. The server enforces the same limits again."""
+    s = get_settings()
+    return {"max_image_mb": s.max_upload_mb, "max_video_mb": s.max_video_mb,
+            "max_images_per_part": s.max_images_per_part, "max_videos_per_part": s.max_videos_per_part,
+            "image_types": ["image/jpeg", "image/png", "image/webp"], "video_types": ["video/mp4", "video/webm"],
+            "tv_video_max_hold_seconds": s.tv_video_max_hold_seconds}
+
+
+SORTS = {"updated": Complaint.updated_at.desc(), "created": Complaint.created_at.desc(),
+         "code": Complaint.complaint_code.desc(), "inspection": Complaint.inspection_date.desc()}
+
+
+@router.get("/complaints")
+def list_complaints(
+    q: str | None = Query(None, max_length=200), status: str | None = None, category: str | None = None,
+    plant: str | None = None, date_from: date | None = None, date_to: date | None = None, sort: str = "updated",
+    page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+    db: Session = Depends(get_db), admin=Depends(require_admin),
+):
+    stmt = select(Complaint)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        in_parts = exists().where(DefectivePart.complaint_id == Complaint.id).where(or_(
+            DefectivePart.part_number.ilike(like), DefectivePart.defect_category.ilike(like),
+            DefectivePart.description.ilike(like)))
+        stmt = stmt.where(or_(Complaint.complaint_code.ilike(like), Complaint.plant.ilike(like),
+                              Complaint.customer_name.ilike(like), Complaint.part_name.ilike(like),
+                              Complaint.part_number.ilike(like), Complaint.batch_number.ilike(like),
+                              Complaint.drawing_number.ilike(like), Complaint.machine_number.ilike(like), in_parts))
+    if status == "pending":
+        stmt = stmt.where(Complaint.status_code.in_([DRAFT, UNPUBLISHED]))
+    elif status == "active":
+        stmt = stmt.where(Complaint.status_code != ARCHIVED)
+    elif status in (DRAFT, PUBLISHED, UNPUBLISHED, ARCHIVED):
+        stmt = stmt.where(Complaint.status_code == status)
+    if category:
+        stmt = stmt.where(exists().where(DefectivePart.complaint_id == Complaint.id)
+                          .where(DefectivePart.defect_category == category))
+    if plant:
+        stmt = stmt.where(Complaint.plant == plant)
+    if date_from:
+        stmt = stmt.where(Complaint.inspection_date >= date_from)
+    if date_to:
+        stmt = stmt.where(Complaint.inspection_date <= date_to)
+    total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+    stmt = (stmt.options(*load_options())
+            .order_by(SORTS.get(sort, SORTS["updated"]), Complaint.id.desc())
+            .offset((page - 1) * page_size).limit(page_size))
+    items = db.execute(stmt).scalars().all()
+    return {"items": [complaint_summary(c) for c in items], "total": total, "page": page, "page_size": page_size}
+
+
+# ---------------------------------------------------------------- CRUD
+
+@router.post("/complaints", status_code=201)
+def create_complaint(body: ComplaintIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = Complaint(complaint_type=body.complaint_type, plant=body.plant, material=body.material,
+                  inspection_date=body.inspection_date, customer_requirements=body.customer_requirements,
+                  status_code=DRAFT, created_by_id=admin.id, updated_by_id=admin.id)
+    c.complaint_code = next_complaint_code(db, datetime.now().year)
+    c.parts = [DefectivePart(sort_order=i, **p.model_dump()) for i, p in enumerate(body.parts)]
+    db.add(c)
+    db.flush()
+    record_event(db, c, "created", admin.id, None, DRAFT,
+                 note=f"{'Multiple-Part' if c.complaint_type == MULTIPLE else 'Single-Part'} complaint, {len(c.parts)} part(s), {c.plant}")
+    db.commit()
+    log.info("created complaint %s (%s, %d parts)", c.complaint_code, c.complaint_type, len(body.parts))
+    return complaint_detail(load(db, c.id))
+
+
+@router.get("/complaints/{complaint_id}")
+def get_complaint(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    return complaint_detail(load(db, complaint_id))
+
+
+@router.put("/complaints/{complaint_id}")
+def update_complaint(complaint_id: int, body: ComplaintUpdate, db: Session = Depends(get_db),
+                     admin=Depends(require_admin)):
+    c = load(db, complaint_id, lock=True)
+    data = body.model_dump(exclude_unset=True)
+    if "plant" in data and data["plant"] is None and c.plant is not None:
+        err(422, "validation_error", "Plant is required.", fields={"plant": "Plant is required."})
+    if data.get("complaint_type") is None:
+        data.pop("complaint_type", None)
+    if data.get("complaint_type") == SINGLE and len(c.parts) > 1:
+        err(409, "too_many_parts", "Remove the extra defective parts first. A Single-Part complaint has exactly one.",
+            fields={"complaint_type": "Remove the extra parts first."})
+    changed = [k for k, v in data.items() if getattr(c, k) != v]
+    for k, v in data.items():
+        setattr(c, k, v)
+    if not changed:
+        return complaint_detail(c)
+    touch(c, admin)
+    # material and customer requirements are part of what the explanations were written from
+    revoked = revoke_approval_if_changed(db, c, admin.id)
+    record_event(db, c, "edited", admin.id, note=("Changed: " + ", ".join(changed))[:500])
+    return finish(db, c, admin, affects_display=c.status_code == PUBLISHED,
+                  extra={"tamil_approval_revoked": revoked})
+
+
+@router.delete("/complaints/{complaint_id}")
+def delete_complaint(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = load(db, complaint_id, lock=True)
+    files = [m.stored_filename for m in c.media]
+    was_published, code = c.status_code == PUBLISHED, c.complaint_code
+    db.delete(c)
+    db.commit()
+    storage.delete_files(files)
+    if was_published:
+        hub.notify_changed()
+    log.info("deleted complaint %s by %s", code, admin.username)
+    return {"ok": True}
+
+
+@router.get("/complaints/{complaint_id}/history")
+def history(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = load(db, complaint_id)
+    return [event_json(e) for e in reversed(c.events)]
+
+
+# ---------------------------------------------------------------- lifecycle
+
+@router.post("/complaints/{complaint_id}/publish")
+def publish(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = load(db, complaint_id, lock=True)
+    problems = publish_blockers(c)
+    if problems:
+        err(409, "not_publishable", "This complaint cannot be published yet.", blockers=problems)
+    if c.status_code != PUBLISHED:
+        change_status(db, c, PUBLISHED, admin.id, "published")
+    return finish(db, c, admin, affects_display=True)
+
+
+@router.post("/complaints/{complaint_id}/unpublish")
+def unpublish(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = load(db, complaint_id, lock=True)
+    if c.status_code != PUBLISHED:
+        err(409, "not_published", "This complaint is not published.")
+    change_status(db, c, UNPUBLISHED, admin.id, "unpublished")
+    return finish(db, c, admin, affects_display=True)
+
+
+@router.post("/complaints/{complaint_id}/archive")
+def archive(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = load(db, complaint_id, lock=True)
+    if c.status_code == ARCHIVED:
+        err(409, "already_archived", "This complaint is already archived.")
+    was_published = c.status_code == PUBLISHED
+    change_status(db, c, ARCHIVED, admin.id, "archived")
+    return finish(db, c, admin, affects_display=was_published)
+
+
+@router.post("/complaints/{complaint_id}/restore")
+def restore(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = load(db, complaint_id, lock=True)
+    if c.status_code != ARCHIVED:
+        err(409, "not_archived", "Only archived complaints can be restored.")
+    change_status(db, c, UNPUBLISHED, admin.id, "restored")
+    return finish(db, c, admin, affects_display=False)

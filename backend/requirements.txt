@@ -1,0 +1,14 @@
+# Tested with these versions (Python 3.11 - 3.13)
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30
+SQLAlchemy>=2.0.30,<3
+alembic>=1.13
+PyMySQL>=1.1
+cryptography>=42        # needed by PyMySQL for MySQL 8 default authentication
+bcrypt>=4.1
+PyJWT>=2.8
+python-multipart>=0.0.9
+pydantic>=2.7
+pydantic-settings>=2.3
+anthropic>=0.40
+Pillow>=10.3

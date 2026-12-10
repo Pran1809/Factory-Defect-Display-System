@@ -1,0 +1,220 @@
+"""English -> Tamil explanation using the Anthropic Messages API (server-side only)."""
+import logging
+import re
+from dataclasses import dataclass, field
+
+import anthropic
+
+from ..config import get_settings
+from ..models import Complaint, DefectivePart
+
+log = logging.getLogger("translator")
+
+MAX_SENTENCES = 4
+
+SYSTEM_PROMPT_TA = """You are a manufacturing quality engineer. Translate an English customer complaint into complete, accurate, natural Tamil for factory shop-floor workers.
+
+Length and format (strict):
+- Exactly 3 to 4 complete sentences, in ONE paragraph. Never more than 4 sentences. Every sentence must be finished.
+- Translate the COMPLETE meaning of the complaint. Put every important defect detail, quantity, measured value and specification limit into those sentences (you may join details with commas inside a sentence). Completeness and accuracy matter more than making it short.
+- No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
+
+Rules:
+- Use simple spoken Tamil that workers understand easily.
+- Keep these EXACTLY as written in English (same spelling, case, symbols, ranges, units): Product IDs, product and part names, part numbers, drawing numbers, machine numbers and specifications, batch numbers, technical terms and every measurement, for example 50.00 +/- 0.10 mm or 50.25-50.38 mm.
+- Never change, round, convert or swap any number, measurement or specification.
+- Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact or a customer requirement, translate it.
+- Output only the Tamil text. No English and no notes.
+
+Example
+Input: "12 out of 100 pipes were found with an outer diameter of 50.25-50.38 mm, exceeding the specified limit of 50.00 +/- 0.10 mm. This may cause fitting problems during assembly."
+Output: சோதனை செய்யப்பட்ட 100 குழாய்களில் 12 குழாய்களின் வெளிப்புற விட்டம் அனுமதிக்கப்பட்ட அளவை விட அதிகமாக உள்ளது. குறிப்பிடப்பட்ட அளவு 50.00 ± 0.10 mm ஆகும், ஆனால் அளவீடு 50.25–50.38 mm என பதிவாகியுள்ளது. இந்த அளவு வேறுபாடு பொருத்தும்போது சிக்கல்களை ஏற்படுத்தலாம். எனவே, பயன்படுத்துவதற்கு முன் குழாய்களின் அளவை சரிபார்க்க வேண்டும்."""
+
+TAMIL_CHARS = re.compile(r"[஀-௿]")
+HINDI_CHARS = re.compile(r"[ऀ-ॿ]")  # Devanagari
+SYSTEM_PROMPT_HI = """You are a manufacturing quality engineer. Translate an English customer complaint into complete, accurate, natural Hindi for factory shop-floor workers.
+
+Length and format (strict):
+- Exactly 3 to 4 complete sentences, in ONE paragraph. Never more than 4 sentences. Every sentence must be finished. End each sentence with the Hindi full stop (।) or a full stop (.).
+- Translate the COMPLETE meaning of the complaint. Put every important defect detail, quantity, measured value and specification limit into those sentences. Completeness and accuracy matter more than making it short.
+- No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
+
+Rules:
+- Use simple, everyday Hindi that workers understand easily.
+- Keep these EXACTLY as written in English (same spelling, case, symbols, ranges, units): Product IDs, product and part names, part numbers, drawing numbers, machine numbers and specifications, batch numbers, technical terms and every measurement, for example 50.00 +/- 0.10 mm or 50.25-50.38 mm.
+- Never change, round, convert or swap any number, measurement or specification.
+- Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact or a customer requirement, translate it.
+- Output only the Hindi text. No English and no notes.
+
+Example
+Input: "12 out of 100 pipes were found with an outer diameter of 50.25-50.38 mm, exceeding the specified limit of 50.00 +/- 0.10 mm. This may cause fitting problems during assembly."
+Output: जांच किए गए 100 पाइपों में से 12 पाइपों का बाहरी व्यास 50.25-50.38 mm पाया गया, जो निर्धारित सीमा 50.00 ± 0.10 mm से अधिक है। इन पाइपों को असेंबली के समय फिटिंग में समस्या हो सकती है। इसलिए पाइपों के आकार की जांच करें।"""
+
+PROMPTS = {"ta": SYSTEM_PROMPT_TA, "hi": SYSTEM_PROMPT_HI}
+SCRIPTS = {"ta": (TAMIL_CHARS, "Tamil"), "hi": (HINDI_CHARS, "Hindi")}
+
+PLACEHOLDERS = re.compile(r"^\W*(n/?a|not applicable|none|null|nil|-+|tbd|todo)\W*$", re.I)
+
+
+@dataclass
+class TranslationResult:
+    text: str
+    model: str
+    warnings: list[str] = field(default_factory=list)
+
+
+class TranslationError(Exception):
+    def __init__(self, code: str, message: str, status: int = 502, retryable: bool = False):
+        super().__init__(message)
+        self.code, self.message, self.status, self.retryable = code, message, status, retryable
+
+
+def build_user_message(c: Complaint, part: DefectivePart, language: str = "ta") -> str:
+    """The text sent to Claude for ONE defective part. Identifiers are passed through unchanged."""
+    def line(label, value):
+        return f"{label}: {value}" if value not in (None, "") else None
+
+    name = SCRIPTS[language][1]
+    rows = [
+        line("Plant", c.plant), line("Customer", c.customer_name), line("Part name", c.part_name),
+        line("Product ID", c.part_number), line("Part Number", part.part_number),
+        line("Drawing number", c.drawing_number), line("Machine number", c.machine_number),
+        line("Material", c.material),
+        line("Batch number", c.batch_number), line("Quantity supplied", c.quantity_supplied),
+        line("Quantity rejected", part.quantity_rejected), line("Defect category", part.defect_category),
+    ]
+    parts = ["Complaint details (plant, product IDs and part numbers must stay in English):", *[r for r in rows if r]]
+    parts += ["", "Defect description (English):", "<<<", (part.description or "").strip(), ">>>"]
+    if (c.customer_requirements or "").strip():
+        parts += ["", "Customer requirements (English):", "<<<", c.customer_requirements.strip(), ">>>"]
+    parts += ["", f"Write the {name} explanation now."]
+    return "\n".join(parts)
+
+
+BULLET = re.compile(r"^\s*(?:[•\-*–·]+|\d+[.)]|#+)\s*")
+
+
+def tidy(text: str) -> str:
+    """One plain paragraph: drop bullets, numbering and line breaks the model may still add."""
+    lines = [BULLET.sub("", ln).strip() for ln in (text or "").splitlines()]
+    return " ".join(ln for ln in lines if ln).strip()
+
+
+SENTENCE_END = re.compile(r"[.!?।]+(?=\s|$)")
+
+
+def sentence_count(text: str) -> int:
+    return len(SENTENCE_END.findall(text))
+
+
+def looks_complete(text: str) -> bool:
+    """A finished reply ends with sentence punctuation (a cut-off reply does not)."""
+    return bool(re.search(r"[.!?।][\"')\]]*\s*$", text))
+
+
+def check_output(text: str, c: Complaint, part: DefectivePart, lang: str = "ta") -> list[str]:
+    """Raise if the output is not real Tamil/Hindi; return warnings for identifiers that went missing."""
+    script, name = SCRIPTS[lang]
+    if not text or PLACEHOLDERS.match(text) or len(script.findall(text)) < 15:
+        raise TranslationError("empty_translation",
+                               f"The model did not return a usable {name} explanation. Please try again.",
+                               retryable=True)
+    source = f"{part.description}\n{c.customer_requirements or ''}"
+    warnings = []
+    n = sentence_count(text)
+    if n > MAX_SENTENCES:
+        warnings.append(f"The {name} text has {n} sentences. The target is 3 to 4, so please shorten it.")
+    for label, value in (("Part Number", part.part_number), ("Part name", c.part_name), ("Product ID", c.part_number),
+                         ("Plant", c.plant), ("Drawing number", c.drawing_number),
+                         ("Machine number", c.machine_number), ("Batch number", c.batch_number)):
+        v = (value or "").strip()
+        if v and v in source and v not in text:
+            warnings.append(f"{label} '{v}' appears in the complaint but not in the {name} text. Please check.")
+    return warnings
+
+
+def _api_reason(e: Exception) -> tuple[str, str]:
+    """Anthropic's own error message and type (never contains the API key)."""
+    body = getattr(e, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else {}
+    message = (err.get("message") if isinstance(err, dict) else None) or str(e)
+    kind = (err.get("type") or "") if isinstance(err, dict) else ""
+    return str(message).strip(), str(kind)
+
+
+def _client() -> anthropic.Anthropic:
+    s = get_settings()
+    if not (s.anthropic_api_key or "").strip():
+        raise TranslationError("not_configured",
+                               "Anthropic API key is not configured on the server. Add ANTHROPIC_API_KEY to "
+                               "backend/.env and restart, or type the Tamil explanation manually.", status=503)
+    return anthropic.Anthropic(api_key=s.anthropic_api_key.strip(), base_url=s.anthropic_base_url or None,
+                               timeout=s.anthropic_timeout_seconds, max_retries=s.anthropic_max_retries)
+
+
+def _no_credit(reason: str) -> bool:
+    r = reason.lower()
+    return "credit balance" in r or "billing" in r or "purchase credits" in r or "insufficient" in r
+
+
+def translate_part(c: Complaint, part: DefectivePart, language: str = "ta") -> TranslationResult:
+    """One Claude call per defective part. language: "ta" (Tamil) or "hi" (Hindi)."""
+    s = get_settings()
+    client = _client()
+    args = dict(model=s.anthropic_model, max_tokens=s.anthropic_max_tokens, system=PROMPTS[language],
+                messages=[{"role": "user", "content": build_user_message(c, part, language)}])
+    try:
+        resp = client.messages.create(**args)
+    except anthropic.AuthenticationError:
+        raise TranslationError("invalid_api_key",
+                               "Anthropic rejected the API key. Check ANTHROPIC_API_KEY in backend/.env.", 502)
+    except anthropic.PermissionDeniedError:
+        raise TranslationError("permission_denied",
+                               f"This API key cannot use the model '{s.anthropic_model}'.", 502)
+    except anthropic.NotFoundError:
+        raise TranslationError("model_unavailable",
+                               f"The model '{s.anthropic_model}' is not available. Set ANTHROPIC_MODEL in "
+                               "backend/.env to a model your account can use.", 502)
+    except anthropic.RateLimitError as e:
+        reason, kind = _api_reason(e)
+        log.warning("Anthropic 429 for model %s: type=%s message=%s", s.anthropic_model, kind, reason)
+        raise TranslationError("rate_limited",
+                               f"Anthropic rate limit reached for model '{s.anthropic_model}'. Wait a minute and retry. "
+                               f"Anthropic says: {reason[:300]}", 429, retryable=True)
+    except anthropic.APITimeoutError:
+        raise TranslationError("timeout", "Anthropic took too long to respond. Please retry.", 504, retryable=True)
+    except anthropic.APIConnectionError:
+        raise TranslationError("network", "Could not reach Anthropic. Check the internet connection and retry.",
+                               502, retryable=True)
+    except anthropic.BadRequestError as e:
+        reason, kind = _api_reason(e)
+        log.warning("Anthropic bad request: type=%s message=%s", kind, reason)
+        if _no_credit(reason):
+            raise TranslationError("insufficient_credit",
+                                   "Your Anthropic account has no API credit left. Add credit under Plans & Billing "
+                                   "at console.anthropic.com, then retry.", 402)
+        raise TranslationError("bad_request",
+                               f"Anthropic could not process this request. Anthropic says: {reason[:300]}", 502)
+    except anthropic.APIStatusError as e:
+        reason, kind = _api_reason(e)
+        log.warning("Anthropic status %s: type=%s message=%s", e.status_code, kind, reason)
+        if e.status_code == 402 or _no_credit(reason):
+            raise TranslationError("insufficient_credit",
+                                   "Your Anthropic account has no API credit left. Add credit under Plans & Billing "
+                                   "at console.anthropic.com, then retry.", 402)
+        if e.status_code in (500, 502, 503, 504, 529):
+            raise TranslationError("upstream_error",
+                                   "Anthropic is busy or had a temporary problem. Please retry in a moment.",
+                                   502, retryable=True)
+        raise TranslationError("bad_request", f"Anthropic returned an error ({e.status_code}): {reason[:300]}", 502)
+
+    text = tidy("".join(b.text for b in resp.content if getattr(b, "type", "") == "text"))
+    warnings = check_output(text, c, part, language)  # raises for an empty / wrong-script reply
+    if resp.stop_reason == "max_tokens" or not looks_complete(text):
+        # Never save a half-finished translation.
+        log.warning("Tamil reply incomplete for %s (stop_reason=%s)", c.complaint_code, resp.stop_reason)
+        raise TranslationError("incomplete_translation",
+                               f"The {SCRIPTS[language][1]} explanation came back incomplete. Please retry. If it keeps happening, "
+                               "raise ANTHROPIC_MAX_TOKENS in backend/.env.", 502, retryable=True)
+    log.info("translated complaint %s with %s (%d chars)", c.complaint_code, resp.model, len(text))
+    return TranslationResult(text=text, model=resp.model or s.anthropic_model, warnings=warnings)
