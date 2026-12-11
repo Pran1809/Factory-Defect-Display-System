@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import FitText from './FitText'
 import Gallery from './Gallery'
 import { useCycle, useTv } from './tv'
@@ -25,6 +25,37 @@ const SIZE = {
   text3: { en: [40, 27], sub: [24, 20] },
 }
 const isImage = (m) => m.media_type === 'image'
+/** Smaller fonts for a slide whose complete texts do not fit otherwise (step 1 or 2; 0 = the normal sizes). */
+const squeeze = (s, k) => (k <= 0 ? s : { ...s, en: [s.en[0], Math.max(18, s.en[1] - 4 * k)], sub: [Math.min(s.sub[0], 20 - k), 18 - k] })
+
+/**
+ * Gives part cards more room, in steps, until every card shows its complete English, Hindi and Tamil: after each
+ * layout it looks for a card whose text spills out or whose English had to be split into pages, and if it finds one
+ * it moves to the next level (the caller makes the media narrower at each level). Starts again for a new complaint.
+ */
+function useTextRoom(levels, key) {
+  const ref = useRef(null)
+  const [level, setLevel] = useState(0)
+  useEffect(() => { setLevel(0) }, [key])
+  useEffect(() => {
+    const el = ref.current
+    if (!el || level >= levels - 1) return
+    let timer
+    const check = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const tight = !!el.querySelector('.tv-text.is-en .tv-chip[aria-label^="Text page"]')
+          || [...el.querySelectorAll('.tv-card')].some((card) => card.scrollHeight > card.clientHeight + 1)
+        if (tight) setLevel((l) => Math.min(l + 1, levels - 1))
+      }, 400)
+    }
+    check()
+    const ro = new ResizeObserver(check)
+    el.querySelectorAll('.tv-card, .tv-text').forEach((n) => ro.observe(n))
+    return () => { clearTimeout(timer); ro.disconnect() }
+  }, [level, levels, key])
+  return [ref, level]
+}
 const partName = (p) => `PART ${p.number}${p.part_number ? ` · ${p.part_number}` : ''}`
 
 export default function Slide({ c }) {
@@ -83,26 +114,30 @@ function PartHead({ part, multiple, small }) {
 
 const English = ({ part, size, cap, extra }) => <FitText extra={extra} id={`${part.id}-en`} label="English" text={part.description} max={size.en[0]} min={size.en[1]} cap={cap} />
 
-/** Hindi, then Tamil: always the same size, at most two lines each. A language without approved text is left out. */
+/**
+ * Hindi, then Tamil, each COMPLETE in one block (never split into pages): the same size for both, two lines when that
+ * fits, otherwise a smaller size and, if needed, more lines. A language without approved text is left out.
+ */
 function Translations({ part, size }) {
   const [found, setFound] = useState({})
   const onFit = useCallback((lang, value) => setFound((old) => (old[lang] === value ? old : { ...old, [lang]: value })), [])
   const limit = Math.min(part.hindi_text ? found.hi || 99 : 99, part.tamil_text ? found.ta || 99 : 99)
   return [['hi', 'हिंदी', part.hindi_text], ['ta', 'தமிழ்', part.tamil_text]].filter(([, , t]) => t).map(([lang, label, text]) => (
-    <FitText key={lang} id={`${part.id}-${lang}`} lang={lang} label={label} text={text} max={size.sub[0]} min={size.sub[1]} lines={2} side limit={limit} onFit={onFit} />
+    <FitText key={lang} id={`${part.id}-${lang}`} lang={lang} label={label} text={text} max={size.sub[0]} min={size.sub[1]} lines={2} side whole limit={limit} onFit={onFit} />
   ))
 }
 
 function Single({ part, general }) {
   const media = part.media.length > 0 || general.length > 0
-  const size = media ? SIZE.single : SIZE.singleText
+  const [room, level] = useTextRoom(3, part.id)
+  const size = squeeze(media ? SIZE.single : SIZE.singleText, level)
   // Short translations fit beside the media, which then gets the full height. Longer ones use the full width below.
   const short = media && Math.max((part.hindi_text || '').length, (part.tamil_text || '').length) <= 70
   const n = part.description.length
   const width = !media ? '100%' : n < 120 && !short ? 560 : n < 420 ? 680 : 800
   const both = part.media.length > 0 && general.length > 0
   return (
-    <div className="tv-single">
+    <div ref={room} className="tv-single">
       <div className="tv-single-top">
         <div className="tv-single-text" style={{ width }}>
           <PartHead part={part} />
@@ -124,9 +159,11 @@ function Single({ part, general }) {
 /** 2 to 4 blocks side by side, each part with its own media. */
 function Blocks({ c, general, blocks }) {
   const quad = blocks === 4
-  const size = quad ? SIZE.quad : blocks === 3 ? SIZE.cols3 : SIZE.cols2
+  // 4 blocks: first the photos get narrower (steps 1-2), then the fonts smaller. 2-3 blocks: the fonts smaller.
+  const [room, level] = useTextRoom(quad ? 5 : 3, c.id)
+  const size = squeeze(quad ? SIZE.quad : blocks === 3 ? SIZE.cols3 : SIZE.cols2, quad ? level - 2 : level)
   return (
-    <div className={`tv-grid ${quad ? 'is-quad' : `is-cols-${blocks}`}`}>
+    <div ref={room} className={`tv-grid ${quad ? 'is-quad' : `is-cols-${blocks}`} room-${quad ? Math.min(level, 2) : 0}`}>
       {c.parts.map((p) => {
         const media = p.media.length > 0
         const gallery = media && <Gallery id={`p${p.id}`} items={p.media} title="Photos and videos" side={!quad} />
@@ -153,9 +190,13 @@ function Blocks({ c, general, blocks }) {
  */
 function Cards({ c, general = [], text = false }) {
   const { touch } = useTv()
-  const pages = Math.ceil(c.parts.length / PER_PAGE)
-  const [page, setPage] = useCycle(`pages-${c.id}`, pages, { min: 7, max: 10 })
-  const parts = c.parts.slice(page * PER_PAGE, (page + 1) * PER_PAGE)
+  // Steps when the complete texts do not fit: 1-3 the gallery gets narrower, 4-5 the fonts smaller, 6 fewer part
+  // cards are shown together (the rest on the next page of this slide, as with more than 6 parts).
+  const [room, level] = useTextRoom(7, c.id)
+  const perPage = level >= 6 ? 3 : PER_PAGE
+  const pages = Math.ceil(c.parts.length / perPage)
+  const [page, setPage] = useCycle(`pages-${c.id}-${perPage}`, pages, { min: 7, max: 10 })
+  const parts = c.parts.slice(page * perPage, (page + 1) * perPage)
 
   const groups = useMemo(() => {
     const out = parts.filter((p) => p.media.length).map((p) => ({ key: `p${p.id}`, partId: p.id, title: partName(p), items: p.media }))
@@ -167,20 +208,20 @@ function Cards({ c, general = [], text = false }) {
   const shown = group?.partId ?? null
 
   const cols = text ? (parts.length === 2 || parts.length === 4 ? 2 : Math.min(3, parts.length)) : 2
-  const size = !text ? SIZE.cards : cols === 2 ? SIZE.text2 : SIZE.text3
-  const rows = Math.ceil((pages > 1 ? PER_PAGE : parts.length) / cols)
+  const size = squeeze(!text ? SIZE.cards : cols === 2 ? SIZE.text2 : SIZE.text3, Math.min(2, level - 3))
+  const rows = Math.ceil((pages > 1 ? perPage : parts.length) / cols)
   const open = (p) => {
     const index = groups.findIndex((g) => g.partId === p.id)
     if (index >= 0) { touch(); setGi(index) }
   }
   return (
-    <div className={`tv-many ${groups.length ? '' : 'is-text'}`}>
+    <div ref={room} className={`tv-many ${groups.length ? '' : 'is-text'} room-${Math.min(level, 3)}`}>
       {group && <Gallery key={group.key} id={`m${c.id}-${group.key}`} items={group.items} title={group.title} />}
       <div className="tv-many-parts">
         {pages > 1 && (
           <nav className="tv-index" aria-label="All defective parts">
             {c.parts.map((p, n) => {
-              const at = Math.floor(n / PER_PAGE)
+              const at = Math.floor(n / perPage)
               return <button type="button" key={p.id} className={at === page ? 'is-on' : ''} title={partName(p)} aria-label={`Show ${partName(p)}`}
                 onClick={() => { touch(); setPage(at) }}>{c.parts.length <= 12 && p.part_number ? p.part_number : `P${p.number}`}</button>
             })}

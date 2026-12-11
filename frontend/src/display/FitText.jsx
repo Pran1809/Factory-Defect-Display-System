@@ -48,8 +48,11 @@ function pack(text, fits) {
  * If even min is too large, the text becomes pages that change by themselves inside the same complaint slide.
  * `limit` caps the shown size (so two texts can match) and `onFit` reports the size found; `extra` sits beside the label.
  * Space: `lines` (at most that many lines), `cap` (at most that many px) or neither (the height left over).
+ * whole: the text is NEVER split into pages (used for Hindi and Tamil). It uses the largest size from max down to min
+ * that fits the space; if even min does not fit, the complete text wraps onto more lines and its block grows taller,
+ * taking room from the flexible parts of the slide (the slide makes media narrower or fonts smaller if needed).
  */
-export default function FitText({ id, text, lang = 'en', label, max, min, lines, cap, side = false, className = '', extra, limit, onFit }) {
+export default function FitText({ id, text, lang = 'en', label, max, min, lines, cap, side = false, className = '', extra, limit, onFit, whole = false }) {
   const clean = useMemo(() => keepMeasurements((text || '').replace(/\r\n/g, '\n').replace(/[ \t]*\n\s*/g, '\n').trim()), [text])
   const box = useRef(null)
   const probe = useRef(null)
@@ -68,7 +71,7 @@ export default function FitText({ id, text, lang = 'en', label, max, min, lines,
       }
       let size = max
       while (size > min && !fits(clean, size)) size -= 1
-      const pages = fits(clean, size) ? [clean] : pack(clean, (s) => fits(s, size))
+      const pages = whole || fits(clean, size) ? [clean] : pack(clean, (s) => fits(s, size))
       el.textContent = ''
       setFit((old) => (old && old.size === size && old.pages.join('\f') === pages.join('\f') ? old : { size, pages }))
     }
@@ -76,20 +79,20 @@ export default function FitText({ id, text, lang = 'en', label, max, min, lines,
     const ro = new ResizeObserver(measure)
     ro.observe(box.current)
     return () => ro.disconnect()
-  }, [clean, lang, max, min, lines, cap])
+  }, [clean, lang, max, min, lines, cap, whole])
 
   useLayoutEffect(() => { if (fit) onFit?.(lang, fit.size) }, [fit?.size]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const pages = fit?.pages || [clean]
   const size = Math.min(fit?.size || min, limit || Infinity)
-  const paged = pages.length > 1
+  const paged = !whole && pages.length > 1
   const reserve = paged && (lines || cap) ? (lines ? Math.ceil(lines * LINE[lang] * size) : cap) : undefined
   return (
-    <div className={`tv-text is-${lang} ${side ? 'is-side' : ''} ${lines || cap ? '' : 'is-fill'} ${className}`} data-lang={lang}>
+    <div className={`tv-text is-${lang} ${side ? 'is-side' : ''} ${lines || cap ? '' : 'is-fill'} ${whole ? 'is-whole' : ''} ${className}`} data-lang={lang}>
       {paged
         ? <Pages key={pages.length} id={id} pages={pages} label={label} extra={extra} box={box} style={{ fontSize: size, minHeight: reserve }} lang={lang} />
         : <><div className="tv-text-label"><span lang={lang}>{label}</span>{extra}</div>
-            <div ref={box} className="tv-text-box"><p lang={lang} style={{ fontSize: size, lineHeight: LINE[lang] }}>{pages[0]}</p></div></>}
+            <div ref={box} className="tv-text-box"><p lang={lang} style={{ fontSize: size, lineHeight: LINE[lang] }}>{whole ? clean : pages[0]}</p></div></>}
       <div className="tv-text-probe"><span className="tv-text-label" /><div><p ref={probe} lang={lang} style={{ lineHeight: LINE[lang] }} /></div></div>
     </div>
   )
