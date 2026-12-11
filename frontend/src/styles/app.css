@@ -365,3 +365,20 @@
 .preview-part-block h4 { margin: 0 0 6px; font-size: var(--t-md); }
 .media-strip { margin-top: 8px; }
 @media (max-width: 900px) { .type-picker, .expl-grid { grid-template-columns: 1fr; } }
+
+/* ---------- per-part CORRECT (green) and INCORRECT (red) media sections ---------- */
+.part-media { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+.part-media .media-mgr { margin-top: 0; }
+.media-cat { padding: 12px 14px 14px; border: 2px solid; border-radius: 12px; }
+.media-cat.is-correct { border-color: var(--pass); background: color-mix(in srgb, var(--pass) 6%, transparent); }
+.media-cat.is-incorrect { border-color: var(--reject); background: color-mix(in srgb, var(--reject) 6%, transparent); }
+.media-cat .media-head h4 { display: inline-flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: 0.04em; }
+.media-cat.is-correct .media-head h4 { color: var(--pass); }
+.media-cat.is-incorrect .media-head h4 { color: var(--reject); }
+.media-cat-symbol { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 14px; }
+.media-cat.is-correct .media-cat-symbol { background: var(--pass); }
+.media-cat.is-incorrect .media-cat-symbol { background: var(--reject); }
+.media-cat.is-correct .dropzone { border-color: var(--pass); }
+.media-cat.is-incorrect .dropzone { border-color: var(--reject); }
+.media-cat .media-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+@media (max-width: 900px) { .part-media { grid-template-columns: 1fr; } }

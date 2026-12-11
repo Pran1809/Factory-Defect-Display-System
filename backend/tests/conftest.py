@@ -151,6 +151,9 @@ def new_complaint(c, parts=1, plant="Plant A", **kw):
     return c.post("/api/admin/complaints", json=body, headers=H)
 
 
-def add_media(c, cid, files, part_id=None):
+def add_media(c, cid, files, part_id=None, label="correct"):
+    """Upload to one part in one category (label 'correct' = CORRECT, 'defective' = INCORRECT; None sends none)."""
     data = {} if part_id is None else {"part_id": str(part_id)}
+    if label is not None:
+        data["label"] = label
     return c.post(f"/api/admin/complaints/{cid}/media", data=data, files=[("files", f) for f in files], headers=H)

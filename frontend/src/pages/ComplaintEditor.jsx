@@ -415,12 +415,14 @@ export default function ComplaintEditor() {
                 <button type="button" className="btn add-part" onClick={addPart}>+ Add another defective part</button>
               )}
 
-              <section className="panel">
-                <MediaManager ref={generalRef} title="General photos and videos (optional)"
-                  hint="For the whole complaint, not one part, such as the packing or the batch."
-                  complaintId={detail?.id} partId={null} ready={!isNew} items={general} limits={limits}
-                  onDetail={(d) => { if (!isNew) applyDetail(d) }} />
-              </section>
+              {general.length > 0 && (
+                <section className="panel">
+                  <MediaManager ref={generalRef} upload={false} title="Older general photos and videos"
+                    hint="Added to the whole complaint before media belonged to one part. Still shown on the display. New photos and videos go into each part's CORRECT or INCORRECT section."
+                    complaintId={detail?.id} partId={null} ready={!isNew} items={general} limits={limits}
+                    onDetail={(d) => { if (!isNew) applyDetail(d) }} />
+                </section>
+              )}
 
               <div className="save-bar">
                 {anyDirty && <span className="muted small">You have unsaved changes.</span>}

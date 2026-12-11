@@ -17,25 +17,35 @@ const kindOf = (file) => {
 }
 let counter = 0
 
-/** The mark drawn on a photo by the display: correct, defective or none. The file itself is never changed. */
+export const CATEGORIES = {
+  correct: { text: 'CORRECT', symbol: '✓', cls: 'is-correct', other: 'defective' },
+  defective: { text: 'INCORRECT', symbol: '✕', cls: 'is-incorrect', other: 'correct' },
+}
+const markText = (label) => (label ? `${CATEGORIES[label].symbol} ${CATEGORIES[label].text}` : '')
+
+/** Category of an older, unclassified file: CORRECT, INCORRECT or none. The file itself is never changed. */
 function MarkSelect({ value, name, onChange, disabled }) {
   return (
-    <select className="media-mark" value={value || ''} aria-label={`Mark for ${name}`} disabled={disabled} onChange={(e) => onChange(e.target.value || null)}>
-      <option value="">No mark</option>
-      <option value="correct">✓ Correct part</option>
-      <option value="defective">✕ Defective part</option>
+    <select className="media-mark" value={value || ''} aria-label={`Category of ${name}`} disabled={disabled} onChange={(e) => onChange(e.target.value || null)}>
+      <option value="">Unclassified</option>
+      <option value="correct">✓ CORRECT</option>
+      <option value="defective">✕ INCORRECT</option>
     </select>
   )
 }
 
 /**
- * Photos and videos of one defective part (or of the complaint in general).
+ * Photos and videos of ONE defective part in ONE category (category 'correct' = CORRECT, 'defective' = INCORRECT).
+ * Every file added here is sent with this part and this category; it never goes to another part.
  * Files can be chosen before the complaint exists: they are kept with a preview and sent when it is saved (flush).
- * Once the owner exists each file uploads on its own with a progress bar, so one failure never affects the others.
+ * Once the part exists each file uploads on its own with a progress bar, so one failure never affects the others.
+ * upload={false}: no new files, only the existing ones (older unclassified or general media), which can be
+ * classified or removed.
  */
 const MediaManager = forwardRef(function MediaManager(
-  { title = 'Photos and videos', hint, complaintId, partId = null, ready, items = [], limits, onDetail }, ref,
+  { title = 'Photos and videos', hint, complaintId, partId = null, category = null, upload: canUpload = true, ready, items = [], limits, onDetail }, ref,
 ) {
+  const cat = category ? CATEGORIES[category] : null
   const lim = limits || DEFAULT_LIMITS
   const [queue, setQueue] = useState([])
   const queueRef = useRef([])
@@ -127,7 +137,7 @@ const MediaManager = forwardRef(function MediaManager(
       const max = kind === 'video' ? lim.max_videos_per_part : lim.max_images_per_part
       if (counts[kind] + 1 > max) { problems.push(`"${file.name}" was not added: at most ${max} ${kind === 'video' ? 'videos' : 'photos'} here.`); continue }
       counts[kind] += 1
-      accepted.push({ id: `q${++counter}`, file, kind, preview: URL.createObjectURL(file), label: null, status: 'waiting', progress: 0, error: '' })
+      accepted.push({ id: `q${++counter}`, file, kind, preview: URL.createObjectURL(file), label: category, status: 'waiting', progress: 0, error: '' })
     }
     setNotices(problems)
     if (accepted.length) {
@@ -155,31 +165,33 @@ const MediaManager = forwardRef(function MediaManager(
   const setMark = async (m, label) => {
     setMarking(m.id)
     try { onDetail(await api(`/api/admin/media/${m.id}`, { method: 'PUT', json: { label } })) }
-    catch (e) { setNotices([`The mark on "${m.original_filename}" was not changed. ${e.message}`]) } finally { setMarking(null) }
+    catch (e) { setNotices([`The category of "${m.original_filename}" was not changed. ${e.message}`]) } finally { setMarking(null) }
   }
 
   const photos = items.filter((m) => m.media_type === 'image').length
   const videos = items.length - photos
 
   return (
-    <div className="media-mgr">
+    <div className={`media-mgr ${cat ? `media-cat ${cat.cls}` : ''}`}>
       <div className="media-head">
-        <h4>{title}</h4>
+        <h4>{cat ? <><span className="media-cat-symbol" aria-hidden="true">{cat.symbol}</span>{title}</> : title}</h4>
         <span className="muted small">{photos} photo{photos === 1 ? '' : 's'}, {videos} video{videos === 1 ? '' : 's'}</span>
       </div>
       {hint && <p className="muted small media-hint">{hint}</p>}
-      <label className={`dropzone dropzone-sm ${drag ? 'is-drag' : ''}`}
-        onDragOver={(e) => { e.preventDefault(); setDrag(true) }} onDragLeave={() => setDrag(false)}
-        onDrop={(e) => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files) }}>
-        <input ref={inputRef} type="file" accept={ACCEPT} multiple className="sr-only" onChange={(e) => add(e.target.files)} />
-        <span className="dropzone-main">Drop photos and videos here, or choose files</span>
-        <span className="muted small">
-          {ready ? 'Each file uploads as soon as you add it.' : 'They are uploaded when you save.'}
-          {' '}JPG, PNG, WEBP up to {lim.max_image_mb} MB. MP4, WEBM up to {lim.max_video_mb} MB.
-          Up to {lim.max_images_per_part} photos and {lim.max_videos_per_part} videos.
-          Mark a photo as correct or defective to show ✓ or ✕ on it.
-        </span>
-      </label>
+      {canUpload && (
+        <label className={`dropzone dropzone-sm ${drag ? 'is-drag' : ''}`}
+          onDragOver={(e) => { e.preventDefault(); setDrag(true) }} onDragLeave={() => setDrag(false)}
+          onDrop={(e) => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files) }}>
+          <input ref={inputRef} type="file" accept={ACCEPT} multiple className="sr-only" onChange={(e) => add(e.target.files)}
+            aria-label={cat ? `Add ${cat.text} photos and videos` : 'Add photos and videos'} />
+          <span className="dropzone-main">{cat ? `Drop ${cat.text} photos and videos here, or choose files` : 'Drop photos and videos here, or choose files'}</span>
+          <span className="muted small">
+            {ready ? 'Each file uploads as soon as you add it.' : 'They are uploaded when you save.'}
+            {' '}JPG, PNG, WEBP up to {lim.max_image_mb} MB. MP4, WEBM up to {lim.max_video_mb} MB.
+            Up to {lim.max_images_per_part} photos and {lim.max_videos_per_part} videos here.
+          </span>
+        </label>
+      )}
       {notices.length > 0 && (
         <div className="callout callout-reject" role="alert">
           <ul>{notices.map((n) => <li key={n}>{n}</li>)}</ul>
@@ -196,13 +208,17 @@ const MediaManager = forwardRef(function MediaManager(
                   ? <img src={m.url} alt="" loading="lazy" />
                   : <video src={`${m.url}#t=0.5`} preload="metadata" muted playsInline />}
                 {m.media_type === 'video' && <span className="media-play" aria-hidden="true">▶</span>}
-                {m.label && <span className={`media-label is-${m.label}`}>{m.label === 'correct' ? '✓ Correct' : '✕ Defective'}</span>}
+                {m.label && <span className={`media-label is-${m.label}`}>{markText(m.label)}</span>}
               </button>
               <div className="media-meta" title={m.original_filename}>
                 <span className="media-name">{m.original_filename}</span>
                 <span className="muted small">{m.media_type === 'video' ? 'Video' : 'Photo'}, {fmtSize(m.size_bytes)}</span>
               </div>
-              {m.media_type === 'image' && <MarkSelect value={m.label} name={m.original_filename} disabled={marking === m.id} onChange={(v) => setMark(m, v)} />}
+              {cat
+                ? <button className="link-btn small" disabled={marking === m.id} onClick={() => setMark(m, cat.other)}>
+                    Move to {CATEGORIES[cat.other].text}
+                  </button>
+                : <MarkSelect value={m.label} name={m.original_filename} disabled={marking === m.id} onChange={(v) => setMark(m, v)} />}
               <button className="link-btn danger small" onClick={() => { setRemoveError(''); setRemoving(m) }}>Remove</button>
             </li>
           ))}
@@ -211,13 +227,12 @@ const MediaManager = forwardRef(function MediaManager(
               <div className="media-thumb">
                 {q.kind === 'image' ? <img src={q.preview} alt="" /> : <video src={q.preview} preload="metadata" muted playsInline />}
                 {q.kind === 'video' && <span className="media-play" aria-hidden="true">▶</span>}
-                {q.label && <span className={`media-label is-${q.label}`}>{q.label === 'correct' ? '✓ Correct' : '✕ Defective'}</span>}
+                {q.label && <span className={`media-label is-${q.label}`}>{markText(q.label)}</span>}
               </div>
               <div className="media-meta" title={q.file.name}>
                 <span className="media-name">{q.file.name}</span>
                 <span className="muted small">{q.kind === 'video' ? 'Video' : 'Photo'}, {fmtSize(q.file.size)}</span>
               </div>
-              {q.kind === 'image' && q.status !== 'uploading' && <MarkSelect value={q.label} name={q.file.name} onChange={(v) => patch(q.id, { label: v })} />}
               {q.status === 'uploading' && (
                 <div className="media-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(q.progress * 100)}>
                   <span style={{ width: `${Math.round(q.progress * 100)}%` }} />
