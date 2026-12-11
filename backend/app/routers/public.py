@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -20,8 +21,23 @@ router = APIRouter(tags=["public"])
 
 
 @router.get("/api/health")
-def health(db: Session = Depends(get_db)):
-    db.execute(select(1))
+def health():
+    """200 {"status": "ok"} when the database answers and startup had no problems. Otherwise 503 with short,
+    secret-free reasons (no addresses, passwords or keys), so a broken deployment says what to fix."""
+    from ..main import STARTUP_PROBLEMS  # filled in by the startup steps (on Vercel)
+    from ..services.db_copy import safe_error
+    problems = list(STARTUP_PROBLEMS)
+    try:  # the session is opened here, so even an engine / SSL set-up error is reported instead of a bare 500
+        gen = get_db()
+        db = next(gen)
+        try:
+            db.execute(select(1))
+        finally:
+            gen.close()
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"database: {safe_error(e)}")
+    if problems:
+        return JSONResponse({"status": "error", "problems": problems}, status_code=503)
     return {"status": "ok"}
 
 
