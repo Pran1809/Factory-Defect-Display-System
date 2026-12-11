@@ -144,12 +144,28 @@ def _api_reason(e: Exception) -> tuple[str, str]:
     return str(message).strip(), str(kind)
 
 
-def _client() -> anthropic.Anthropic:
+AI_OFF_MESSAGE = ("AI translation is turned off on this server. Type the explanation manually, then save and "
+                  "approve it as usual.")
+NO_KEY_MESSAGE = ("AI translation is not set up on this server (no Anthropic API key). Type the explanation "
+                  "manually, then save and approve it as usual.")
+
+
+def ai_status() -> dict:
+    """Whether AI translation can be used, and why not. Never includes the key itself."""
     s = get_settings()
+    if not s.ai_translation_enabled:
+        return {"available": False, "reason": "disabled", "message": AI_OFF_MESSAGE}
     if not (s.anthropic_api_key or "").strip():
-        raise TranslationError("not_configured",
-                               "Anthropic API key is not configured on the server. Add ANTHROPIC_API_KEY to "
-                               "backend/.env and restart, or type the Tamil explanation manually.", status=503)
+        return {"available": False, "reason": "not_configured", "message": NO_KEY_MESSAGE}
+    return {"available": True, "reason": None, "message": None}
+
+
+def _client() -> anthropic.Anthropic:
+    """The only place an Anthropic client is created: refused while AI translation is off or has no key."""
+    s = get_settings()
+    status = ai_status()
+    if not status["available"]:
+        raise TranslationError(status["reason"], status["message"], status=503)
     return anthropic.Anthropic(api_key=s.anthropic_api_key.strip(), base_url=s.anthropic_base_url or None,
                                timeout=s.anthropic_timeout_seconds, max_retries=s.anthropic_max_retries)
 

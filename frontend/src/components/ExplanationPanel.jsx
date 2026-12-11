@@ -8,6 +8,13 @@ const COPY = {
   hi: { name: 'Hindi', base: 'hindi', field: 'hindi_text', key: 'hindi_translation', state: 'hindi_translation_state', lang: 'hi', cls: 'hi' },
 }
 
+// Whether the server can generate with AI (asked once per page load; the server refuses anyway when it cannot).
+let aiStatusRequest = null
+function loadAiStatus() {
+  aiStatusRequest ??= api('/api/admin/ai-status').catch(() => { aiStatusRequest = null; return { available: true } })
+  return aiStatusRequest
+}
+
 /**
  * Hindi or Tamil explanation of ONE defective part: generate, edit, save a draft, approve.
  * A failure here never blocks publishing; the display just skips a language that has no approved text.
@@ -21,6 +28,7 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
   const [busy, setBusy] = useState('')
   const [error, setError] = useState(null)
   const [warnings, setWarnings] = useState([])
+  const [ai, setAi] = useState({ available: true })
   const lastId = useRef(stored?.id ?? null)
   const area = useRef(null)
   const path = `/api/admin/parts/${part.id}/${c.base}`
@@ -30,6 +38,13 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
     const id = stored?.id ?? null
     if (id !== lastId.current) { setText(stored?.[c.field] || ''); lastId.current = id }
   }, [stored?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let live = true
+    loadAiStatus().then((s) => { if (live && s) setAi(s) })
+    return () => { live = false }
+  }, [])
+  const aiOff = ai.available === false
 
   const dirty = text.trim() !== (stored?.[c.field] || '').trim()
 
@@ -74,11 +89,17 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
         <TranslationPill state={state} lang={lang} />
       </div>
       <div className="expl-tools">
-        <button type="button" className="btn btn-sm" onClick={generate} disabled={!!busy}>
+        <button type="button" className="btn btn-sm" onClick={generate} disabled={!!busy || aiOff}
+          title={aiOff ? 'AI translation is turned off on this server' : undefined}>
           {busy === 'generate' ? 'Generating…' : stored ? 'Regenerate' : 'Generate'}
         </button>
-        {partDirty && <span className="muted small">Part changes are saved first.</span>}
+        {partDirty && !aiOff && <span className="muted small">Part changes are saved first.</span>}
       </div>
+      {aiOff && (
+        <div className="callout callout-amber" role="status">
+          <strong>AI translation is off.</strong> {ai.message || `Type the ${c.name} explanation manually, then save and approve it as usual.`}
+        </div>
+      )}
       {busy === 'generate' && <div className="progress-note" role="status"><span className="spinner" aria-hidden="true" />Writing {c.name}. This takes 10 to 40 seconds.</div>}
       {error && (
         <div className="callout callout-reject" role="alert">
@@ -89,7 +110,7 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
           </div>
         </div>
       )}
-      {state === 'stale' && <div className="callout callout-amber">The English changed after this was written. Regenerate or correct it, then approve again.</div>}
+      {state === 'stale' && <div className="callout callout-amber">The English changed after this was written. {aiOff ? 'Correct it' : 'Regenerate or correct it'}, then approve again.</div>}
       {warnings.length > 0 && <div className="callout callout-amber"><strong>Check before approving</strong><ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}
       <textarea ref={area} lang={c.lang} className={`${c.cls} tamil-area`} rows={7} value={text} aria-label={`${c.name} explanation text`}
         onChange={(e) => setText(e.target.value)} disabled={busy === 'generate'} />

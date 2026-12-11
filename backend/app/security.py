@@ -7,6 +7,7 @@ from threading import Lock
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, Request, Response
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -15,6 +16,23 @@ from .models import Administrator
 
 COOKIE_NAME = "dd_session"
 ALGORITHM = "HS256"
+
+
+def find_admin(db: Session, username: str) -> Administrator | None:
+    """The administrator with this username, ignoring upper / lower case on every database.
+    (MySQL's utf8mb4_unicode_ci collation already compared case-insensitively; PostgreSQL does not.)
+    If two accounts ever differ only in case, the exact spelling wins, then the oldest account."""
+    name = (username or "").strip()
+    if not name:
+        return None
+    rows = db.execute(select(Administrator).where(func.lower(Administrator.username) == name.lower())
+                      .order_by(Administrator.id)).scalars().all()
+    return pick_admin(rows, name)
+
+
+def pick_admin(rows: list, name: str):
+    """Among accounts whose names match ignoring case (oldest first): the exact spelling, else the oldest."""
+    return next((a for a in rows if a.username == name), rows[0] if rows else None)
 
 
 def hash_password(password: str) -> str:

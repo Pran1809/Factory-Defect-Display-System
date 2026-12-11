@@ -34,8 +34,12 @@ async def lifespan(app: FastAPI):
     if settings.auto_migrate:
         run_migrations()
     ensure_initial_admin()
-    if not settings.anthropic_api_key:
-        log.warning("ANTHROPIC_API_KEY is not set: Tamil generation will return a clear error until it is added.")
+    if not settings.ai_translation_enabled:
+        log.warning("AI translation is DISABLED (AI_TRANSLATION_ENABLED=false): no Anthropic requests will be made. "
+                    "Hindi and Tamil can still be typed, saved and approved manually.")
+    elif not settings.anthropic_api_key:
+        log.warning("ANTHROPIC_API_KEY is not set: AI translation is unavailable until it is added. "
+                    "Hindi and Tamil can still be typed, saved and approved manually.")
     log.info("ready - display at /display, admin at /admin")
     yield
 

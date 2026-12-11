@@ -13,8 +13,17 @@ class Settings(BaseSettings):
         env_file=str(BACKEND_DIR / ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
-    # Database (MySQL). Example: mysql+pymysql://user:pass@localhost:3306/defect_display?charset=utf8mb4
+    # Database: MySQL (local development) or PostgreSQL (for example Supabase). Examples:
+    #   mysql+pymysql://user:pass@localhost:3306/defect_display?charset=utf8mb4
+    #   postgresql://user:pass@host:5432/postgres   (uses the pure-Python pg8000 driver)
     database_url: str = "mysql+pymysql://defect:defectpass@localhost:3306/defect_display?charset=utf8mb4"
+    # PostgreSQL only.
+    #   verify  : encrypted, server certificate and host name checked. Supabase: set DATABASE_SSL_ROOT_CERT to the
+    #             CA certificate file from the Supabase dashboard.
+    #   auto    : localhost -> no SSL; CA file set -> verify; Supabase without CA file -> refused; other hosts -> require
+    #   require : encrypted, certificate NOT checked (not recommended)      disable: no SSL (local only)
+    database_ssl: str = "auto"
+    database_ssl_root_cert: str | None = None
 
     # Security
     secret_key: str | None = None  # signs session tokens; auto-generated into data/ if empty
@@ -27,6 +36,9 @@ class Settings(BaseSettings):
     initial_admin_password: str | None = None
 
     # Anthropic Claude translation (server side only)
+    # Master switch: false turns AI translation off completely (no request is ever sent to Anthropic, even if a
+    # key is set). Manual Hindi/Tamil text, saving and approval keep working either way.
+    ai_translation_enabled: bool = True
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-sonnet-5-5"
     anthropic_base_url: str | None = None
