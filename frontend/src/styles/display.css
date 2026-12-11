@@ -212,3 +212,13 @@ button.tv-tile { cursor: zoom-in; }
 .tv-grid.is-cols-3 .tv-split-head .tv-tile-symbol, .tv-grid.is-quad .tv-split-head .tv-tile-symbol, .tv-many .tv-split-head .tv-tile-symbol { width: 28px; height: 28px; font-size: 19px; }
 .tv-grid.is-cols-3 .tv-split-count, .tv-grid.is-quad .tv-split-count, .tv-many .tv-split-count { display: none; }
 .tv-grid.is-cols-3 .tv-split-empty, .tv-grid.is-quad .tv-split-empty { font-size: 16px; }
+
+/* Hindi and Tamil are always shown complete in one block (never split into pages): the block grows to fit its text */
+.tv-text.is-whole { flex: none; }
+.tv-text.is-whole .tv-text-box { overflow: visible; }
+/* When part cards cannot show their complete English, Hindi and Tamil, the media gets narrower in steps (see useTextRoom) */
+.tv-many.room-1:not(.is-text) { grid-template-columns: minmax(0, 34fr) minmax(0, 66fr); }
+.tv-many.room-2:not(.is-text) { grid-template-columns: minmax(0, 26fr) minmax(0, 74fr); }
+.tv-many.room-3:not(.is-text) { grid-template-columns: minmax(0, 20fr) minmax(0, 80fr); }
+.tv-grid.is-quad.room-1 .tv-card.is-row > .tv-gallery { width: 38%; }
+.tv-grid.is-quad.room-2 .tv-card.is-row > .tv-gallery { width: 28%; }
