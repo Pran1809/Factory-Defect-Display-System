@@ -1,7 +1,11 @@
+import { useEffect, useRef } from 'react'
 import MediaManager from './MediaManager'
 import ExplanationPanel from './ExplanationPanel'
 
-/** One defective part: its own details, photos and videos, and its own Hindi and Tamil explanations. */
+/**
+ * One defective part: its own details, its own CORRECT and INCORRECT photos and videos, and its own Hindi and Tamil
+ * explanations. Media of this part never appears under another part.
+ */
 export default function PartCard({
   index, total, local, server, multiple, complaintId, limits, categories, mediaRef,
   dirty, saving, onField, onSave, onRemove, onToggle, onDetail, ensureSaved,
@@ -9,6 +13,23 @@ export default function PartCard({
   const f = local.form
   const err = local.errors || {}
   const isSaved = local.id != null
+  const correctRef = useRef(null)
+  const incorrectRef = useRef(null)
+  // One handle for the editor: uploads the waiting files of both categories once the part exists.
+  useEffect(() => {
+    mediaRef?.({
+      flush: async (cid, pid) => [
+        ...((await correctRef.current?.flush(cid, pid)) || []),
+        ...((await incorrectRef.current?.flush(cid, pid)) || []),
+      ],
+      hasWaiting: () => !!(correctRef.current?.hasWaiting() || incorrectRef.current?.hasWaiting()),
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const media = server?.media || []
+  const ofPart = media.filter((m) => m.part_id == null || m.part_id === local.id) // never another part's files
+  const correct = ofPart.filter((m) => m.label === 'correct')
+  const incorrect = ofPart.filter((m) => m.label === 'defective')
+  const unclassified = ofPart.filter((m) => m.label !== 'correct' && m.label !== 'defective')
   const label = f.part_number?.trim() ? `Part ${index}: ${f.part_number.trim()}` : `Part ${index}`
   const field = (k, text, props = {}) => (
     <label className={`field ${err[k] ? 'has-error' : ''} ${props.wide ? 'span-2' : ''}`}>
@@ -30,7 +51,7 @@ export default function PartCard({
           <span className="part-title">{multiple ? label : 'Defective part'}</span>
           <span className="muted small">
             {f.defect_category || 'No category'}{f.quantity_rejected !== '' ? `, ${f.quantity_rejected} rejected` : ''}
-            {server ? `, ${server.media.length} file${server.media.length === 1 ? '' : 's'}` : ''}
+            {server ? `, ${correct.length} correct, ${incorrect.length} incorrect file${incorrect.length === 1 ? '' : 's'}` : ''}
           </span>
         </button>
         {dirty && <span className="pill pill-amber">{isSaved ? 'Unsaved changes' : 'Not added yet'}</span>}
@@ -57,8 +78,19 @@ export default function PartCard({
             )}
           </div>
 
-          <MediaManager ref={mediaRef} title="Photos and videos of this part" complaintId={complaintId}
-            partId={local.id} ready={isSaved} items={server?.media || []} limits={limits} onDetail={onDetail} />
+          <div className="part-media">
+            <MediaManager ref={correctRef} category="correct" title={`CORRECT ${multiple ? `(Part ${index})` : 'part'}`}
+              hint="How a good part looks. Photos and videos."
+              complaintId={complaintId} partId={local.id} ready={isSaved} items={correct} limits={limits} onDetail={onDetail} />
+            <MediaManager ref={incorrectRef} category="defective" title={`INCORRECT ${multiple ? `(Part ${index})` : 'part'}`}
+              hint="The defect the customer found. Photos and videos."
+              complaintId={complaintId} partId={local.id} ready={isSaved} items={incorrect} limits={limits} onDetail={onDetail} />
+          </div>
+          {unclassified.length > 0 && (
+            <MediaManager upload={false} title="Older unclassified files of this part"
+              hint="Added before CORRECT / INCORRECT existed. Choose a category for each, or remove it."
+              complaintId={complaintId} partId={local.id} ready={isSaved} items={unclassified} limits={limits} onDetail={onDetail} />
+          )}
 
           <div className="expl-grid">
             {isSaved && server ? (

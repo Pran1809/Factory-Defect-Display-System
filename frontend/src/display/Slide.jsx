@@ -147,41 +147,42 @@ function Blocks({ c, general, blocks }) {
   )
 }
 
-/** Many parts: every part as a card. With media, one large gallery shows the files of the visible parts in turn. */
+/**
+ * Many parts: every part as a card. With media, one large gallery shows ONE part at a time, with that part's own
+ * CORRECT and INCORRECT columns, and moves on to the next part by itself. Files of different parts are never mixed.
+ */
 function Cards({ c, general = [], text = false }) {
   const { touch } = useTv()
   const pages = Math.ceil(c.parts.length / PER_PAGE)
   const [page, setPage] = useCycle(`pages-${c.id}`, pages, { min: 7, max: 10 })
   const parts = c.parts.slice(page * PER_PAGE, (page + 1) * PER_PAGE)
-  const [shown, setShown] = useState(null)
-  const [pick, setPick] = useState(null)
 
-  // First file of every part, then every second file, ... so each part is seen early. General media comes last.
-  const items = useMemo(() => {
-    const out = []
-    const most = Math.max(0, ...parts.map((p) => p.media.length))
-    for (let k = 0; k < most; k++) for (const p of parts) if (p.media[k]) out.push({ ...p.media[k], owner: partName(p), tag: `P${p.number}` })
-    for (const m of general) out.push({ ...m, owner: 'General photos and videos', tag: 'All' })
+  const groups = useMemo(() => {
+    const out = parts.filter((p) => p.media.length).map((p) => ({ key: `p${p.id}`, partId: p.id, title: partName(p), items: p.media }))
+    if (general.length) out.push({ key: 'general', partId: null, title: 'General photos and videos', items: general })
     return out
   }, [c, page]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [gi, setGi] = useCycle(`cards-media-${c.id}-${page}`, groups.length, { min: 6, max: 10 })
+  const group = groups[gi]
+  const shown = group?.partId ?? null
 
   const cols = text ? (parts.length === 2 || parts.length === 4 ? 2 : Math.min(3, parts.length)) : 2
   const size = !text ? SIZE.cards : cols === 2 ? SIZE.text2 : SIZE.text3
   const rows = Math.ceil((pages > 1 ? PER_PAGE : parts.length) / cols)
   const open = (p) => {
-    const index = items.findIndex((m) => m.part_id === p.id)
-    if (index >= 0) setPick({ index })
+    const index = groups.findIndex((g) => g.partId === p.id)
+    if (index >= 0) { touch(); setGi(index) }
   }
   return (
-    <div className={`tv-many ${items.length ? '' : 'is-text'}`}>
-      {items.length > 0 && <Gallery compare={false} key={page} id={`m${c.id}-${page}`} items={items} title="Photos and videos" pick={pick} onShow={(m) => setShown(m?.part_id ?? null)} />}
+    <div className={`tv-many ${groups.length ? '' : 'is-text'}`}>
+      {group && <Gallery key={group.key} id={`m${c.id}-${group.key}`} items={group.items} title={group.title} />}
       <div className="tv-many-parts">
         {pages > 1 && (
           <nav className="tv-index" aria-label="All defective parts">
             {c.parts.map((p, n) => {
               const at = Math.floor(n / PER_PAGE)
               return <button type="button" key={p.id} className={at === page ? 'is-on' : ''} title={partName(p)} aria-label={`Show ${partName(p)}`}
-                onClick={() => { touch(); setPick(null); setPage(at) }}>{c.parts.length <= 12 && p.part_number ? p.part_number : `P${p.number}`}</button>
+                onClick={() => { touch(); setPage(at) }}>{c.parts.length <= 12 && p.part_number ? p.part_number : `P${p.number}`}</button>
             })}
           </nav>
         )}

@@ -3,24 +3,52 @@ import { FittedImage } from '../components/PhotoMark'
 import { recall, remember, useCycle, useTv } from './tv'
 
 /**
- * Photos and videos of one part (or of the whole complaint) inside the complaint slide.
- * compare (default): every file at once in a grid, correct photos first, then incorrect, then unmarked, so workers can
- * compare them side by side. Otherwise (or with only one photo and nothing else) the sequential gallery is used.
+ * Photos and videos of ONE defective part (or of the whole complaint) inside the complaint slide.
+ *   split (default when the files have categories): two columns, every CORRECT file on the left and every INCORRECT
+ *     file on the right, nothing moves by itself. Older unclassified files get a third column.
+ *   compare (older media without categories): every file at once in one grid.
+ *   sequence (compare={false}, or a single unclassified photo): one large file plus a strip.
+ * Only the items passed in are shown: a gallery never shows another part's files.
  */
 export default function Gallery({ compare = true, ...props }) {
-  const photos = props.items.filter((m) => m.media_type === 'image').length
-  if (compare && photos >= 1 && props.items.length >= 2) return <CompareGallery {...props} />
+  const { items } = props
+  if (compare && items.some((m) => m.label === 'correct' || m.label === 'defective')) return <SplitGallery {...props} />
+  const photos = items.filter((m) => m.media_type === 'image').length
+  if (compare && photos >= 1 && items.length >= 2) return <CompareGallery {...props} />
   return <SequenceGallery {...props} />
 }
 
-const ORDER = { correct: 0, defective: 1 }
-const rank = (m) => (m.media_type === 'video' ? 3 : ORDER[m.label] ?? 2)
 const PHOTO_ASPECT = 4 / 3 // typical camera photo; only used to choose the number of columns
+const MARK = {
+  correct: { cls: 'is-correct', symbol: '✓', text: 'CORRECT' },
+  defective: { cls: 'is-incorrect', symbol: '✕', text: 'INCORRECT' },
+}
+const counts = (list) => {
+  const photos = list.filter((m) => m.media_type === 'image').length
+  const videos = list.length - photos
+  return [photos && `${photos} PHOTO${photos > 1 ? 'S' : ''}`, videos && `${videos} VIDEO${videos > 1 ? 'S' : ''}`].filter(Boolean).join(' · ')
+}
 
-/** Columns that give each tile the largest picture in a w x h area (at least 2 columns when there are 2+ files). */
-function bestColumns(n, w, h, ribbon) {
-  let best = Math.min(2, n), area = -1
-  for (let cols = Math.min(2, n); cols <= n; cols++) {
+function useBox() {
+  const ref = useRef(null)
+  const [box, setBox] = useState({ w: 0, h: 0 })
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const update = () => setBox({ w: el.clientWidth, h: el.clientHeight })
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return [ref, box]
+}
+
+/** Columns that give each tile the largest picture in a w x h area. */
+function bestColumns(n, w, h, ribbon, minCols) {
+  const first = Math.min(minCols, n)
+  let best = first, area = -1
+  for (let cols = first; cols <= n; cols++) {
     const rows = Math.ceil(n / cols)
     const tw = w / cols, th = h / rows - ribbon
     if (th <= 0) continue
@@ -31,78 +59,115 @@ function bestColumns(n, w, h, ribbon) {
   return best
 }
 
-const MARK = {
-  correct: { cls: 'is-correct', symbol: '✓', text: 'CORRECT' },
-  defective: { cls: 'is-incorrect', symbol: '✕', text: 'INCORRECT' },
+/** All files of a list in one grid, as large as the space allows. bare: no ribbon per tile (the column has one). */
+function TileGrid({ items, minCols, bare = false, onOpen, className = '' }) {
+  const [ref, box] = useBox()
+  const n = items.length
+  const small = box.h > 0 && box.h / Math.ceil(n / Math.max(1, minCols)) < 260 // short tiles get a smaller ribbon
+  const ribbon = bare ? 0 : small ? 40 : 58
+  const cols = box.w ? bestColumns(n, box.w, box.h, ribbon, minCols) : Math.min(minCols, n)
+  const rows = Math.ceil(n / cols)
+  return (
+    <div className={`tv-compare ${small ? 'is-small' : ''} ${className}`} ref={ref}
+      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
+      {items.map((m, k) => <CompareTile key={m.id} item={m} n={k + 1} bare={bare}
+        onOpen={m.media_type === 'image' ? () => onOpen(m, k) : undefined} />)}
+    </div>
+  )
 }
 
-/** All files of the block side by side. Nothing moves by itself; a worker can tap a photo to see it large. */
-function CompareGallery({ id, items, title }) {
-  const { touch } = useTv()
-  const sorted = [...items].sort((a, b) => rank(a) - rank(b))
-  const area = useRef(null)
-  const [box, setBox] = useState({ w: 0, h: 0 })
-  const [zoom, setZoom] = useState(null) // index into sorted
-
-  useLayoutEffect(() => {
-    const el = area.current
-    if (!el) return
-    const update = () => setBox({ w: el.clientWidth, h: el.clientHeight })
-    update()
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  useEffect(() => { setZoom(null) }, [id])
-
-  const n = sorted.length
-  const small = box.h > 0 && box.h / Math.ceil(n / 2) < 260 // short tiles get a smaller ribbon
-  const ribbon = small ? 40 : 58
-  const cols = box.w ? bestColumns(n, box.w, box.h, ribbon) : Math.min(2, n)
-  const rows = Math.ceil(n / cols)
-  const photos = sorted.filter((m) => m.media_type === 'image').length
-  const videos = n - photos
-  const zoomed = zoom != null ? sorted[zoom] : null
-
+/** A tapped photo shown over the whole gallery; tap again to close. */
+function Zoom({ item, n, onClose }) {
   return (
-    <section className="tv-gallery is-compare" aria-label={title} onWheel={touch}>
+    <div className="tv-compare-zoom fade-in" role="dialog" aria-label="Photo shown large" onClick={onClose}>
+      <CompareTile item={item} n={n} large />
+      <button type="button" className="tv-compare-close" aria-label="Close the large photo">✕ CLOSE</button>
+    </div>
+  )
+}
+
+/**
+ * The files of ONE part in two columns: CORRECT on the left, INCORRECT on the right (each with all its photos and
+ * videos), plus a third column for older unclassified files when there are any.
+ */
+function SplitGallery({ id, items, title }) {
+  const { touch } = useTv()
+  const [zoom, setZoom] = useState(null)
+  useEffect(() => { setZoom(null) }, [id])
+  const columns = [
+    ['correct', items.filter((m) => m.label === 'correct')],
+    ['defective', items.filter((m) => m.label === 'defective')],
+  ]
+  const other = items.filter((m) => m.label !== 'correct' && m.label !== 'defective')
+  if (other.length) columns.push(['other', other])
+  const open = (m, k) => { touch(); setZoom({ item: m, n: k + 1 }) }
+  return (
+    <section className="tv-gallery is-compare is-split" aria-label={title} onWheel={touch}>
       <div className="tv-gallery-bar">
         <span className="tv-gallery-title">{title}</span>
-        <span className="tv-gallery-kind">
-          {[photos && `${photos} PHOTO${photos > 1 ? 'S' : ''}`, videos && `${videos} VIDEO${videos > 1 ? 'S' : ''}`].filter(Boolean).join(' · ')}
-        </span>
+        <span className="tv-gallery-kind">{counts(items)}</span>
       </div>
-      <div className={`tv-compare ${small ? 'is-small' : ''}`} ref={area}
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
-        {sorted.map((m, k) => <CompareTile key={m.id} item={m} n={k + 1}
-          onOpen={m.media_type === 'image' ? () => { touch(); setZoom(k) } : undefined} />)}
-        {zoomed && (
-          <div className="tv-compare-zoom fade-in" role="dialog" aria-label="Photo shown large" onClick={() => { touch(); setZoom(null) }}>
-            <CompareTile item={zoomed} n={zoom + 1} large />
-            <button type="button" className="tv-compare-close" aria-label="Close the large photo">✕ CLOSE</button>
-          </div>
-        )}
+      <div className="tv-split" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
+        {columns.map(([key, list]) => {
+          const mark = MARK[key]
+          return (
+            <div key={key} className={`tv-split-col ${mark ? mark.cls : 'is-plain'}`} data-category={key}>
+              <div className="tv-split-head">
+                {mark ? <><span className="tv-tile-symbol" aria-hidden="true">{mark.symbol}</span>{mark.text}</> : 'UNCLASSIFIED'}
+                {list.length > 0 && <span className="tv-split-count">{counts(list)}</span>}
+              </div>
+              {list.length
+                ? <TileGrid items={list} minCols={1} bare onOpen={open} />
+                : <div className="tv-split-empty">No {mark ? mark.text : ''} photos or videos for this part</div>}
+            </div>
+          )
+        })}
+        {zoom && <Zoom item={zoom.item} n={zoom.n} onClose={() => { touch(); setZoom(null) }} />}
       </div>
     </section>
   )
 }
 
-function CompareTile({ item, n, onOpen, large = false }) {
+/** Older files without categories: all side by side in one grid. A worker can tap a photo to see it large. */
+function CompareGallery({ id, items, title }) {
+  const { touch } = useTv()
+  const [zoom, setZoom] = useState(null)
+  useEffect(() => { setZoom(null) }, [id])
+  const sorted = [...items].sort((a, b) => (a.media_type === 'video') - (b.media_type === 'video'))
+  return (
+    <section className="tv-gallery is-compare" aria-label={title} onWheel={touch}>
+      <div className="tv-gallery-bar">
+        <span className="tv-gallery-title">{title}</span>
+        <span className="tv-gallery-kind">{counts(items)}</span>
+      </div>
+      <div className="tv-split" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
+        <TileGrid items={sorted} minCols={2} onOpen={(m, k) => { touch(); setZoom({ item: m, n: k + 1 }) }} />
+        {zoom && <Zoom item={zoom.item} n={zoom.n} onClose={() => { touch(); setZoom(null) }} />}
+      </div>
+    </section>
+  )
+}
+
+function CompareTile({ item, n, onOpen, large = false, bare = false }) {
   const video = item.media_type === 'video'
-  const mark = !video && MARK[item.label]
+  const mark = MARK[item.label]
   const Tag = onOpen ? 'button' : 'div'
   return (
     <Tag {...(onOpen ? { type: 'button', onClick: onOpen, 'aria-label': `Show photo ${n} large` } : {})}
-      className={`tv-tile ${mark ? mark.cls : video ? 'is-video' : 'is-plain'} ${large ? 'is-large' : ''}`}>
-      <span className="tv-tile-ribbon">
-        {mark
-          ? <><span className="tv-tile-symbol" aria-hidden="true">{mark.symbol}</span>{mark.text}</>
-          : video ? '▶ VIDEO' : `PHOTO ${n}`}
-      </span>
+      className={`tv-tile ${mark ? mark.cls : video ? 'is-video' : 'is-plain'} ${large ? 'is-large' : ''} ${bare ? 'is-bare' : ''}`}
+      data-media={item.id}>
+      {!bare && (
+        <span className="tv-tile-ribbon">
+          {mark
+            ? <><span className="tv-tile-symbol" aria-hidden="true">{mark.symbol}</span>{mark.text}{video ? ' · VIDEO' : ''}</>
+            : video ? '▶ VIDEO' : `PHOTO ${n}`}
+        </span>
+      )}
       <span className="tv-tile-media">
         {video
           ? <TvVideo item={item} single onBusy={() => {}} onDone={() => {}} />
           : <img src={item.url} alt={`${mark ? mark.text.toLowerCase() + ' part: ' : ''}${item.original_filename}`} draggable="false" />}
+        {bare && video && <span className="tv-tile-tag">▶ VIDEO</span>}
       </span>
     </Tag>
   )

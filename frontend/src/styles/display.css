@@ -191,3 +191,24 @@ button.tv-tile { cursor: zoom-in; }
 .tv-tile.is-large .tv-tile-ribbon { height: 64px; font-size: 36px; }
 .tv-compare-close { position: absolute; right: 22px; top: 22px; padding: 8px 16px; border: 2px solid #fff; border-radius: 999px;
   background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 20px; font-weight: 700; cursor: pointer; }
+
+/* ---------- one part's media: CORRECT column (left) and INCORRECT column (right) ---------- */
+.tv-split { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); gap: 10px; padding: 8px; }
+.tv-split > .tv-compare { padding: 2px; }
+.tv-split-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 4px solid #3A3F46; border-radius: 12px; background: #000; }
+.tv-split-col.is-correct { border-color: var(--pass); }
+.tv-split-col.is-incorrect { border-color: var(--reject); }
+.tv-split-head { flex: none; display: flex; align-items: center; justify-content: center; gap: 12px; height: 54px; padding: 0 12px;
+  font-size: 30px; line-height: 1; font-weight: 800; letter-spacing: 0.08em; color: #fff; background: #2A2E35; white-space: nowrap; overflow: hidden; }
+.tv-split-col.is-correct .tv-split-head { background: var(--pass); }
+.tv-split-col.is-incorrect .tv-split-head { background: var(--reject); }
+.tv-split-count { font-size: 18px; font-weight: 700; letter-spacing: 0.04em; opacity: 0.9; }
+.tv-split-col .tv-compare { gap: 6px; padding: 6px; }
+.tv-split-empty { flex: 1 1 0; display: grid; place-items: center; padding: 16px; text-align: center; font-size: 22px; color: #8A929B; }
+.tv-tile.is-bare { border-width: 2px; border-color: #2A2E35; border-radius: 8px; }
+.tv-tile-tag { position: absolute; left: 6px; top: 6px; z-index: 1; padding: 2px 8px; border-radius: 6px; font-size: 16px; font-weight: 700; color: #8FC0FF; background: rgba(0, 0, 0, 0.7); pointer-events: none; }
+/* narrow blocks (3 or 4 parts on one slide): smaller headers */
+.tv-grid.is-cols-3 .tv-split-head, .tv-grid.is-quad .tv-split-head, .tv-many .tv-split-head { height: 40px; font-size: 22px; gap: 8px; }
+.tv-grid.is-cols-3 .tv-split-head .tv-tile-symbol, .tv-grid.is-quad .tv-split-head .tv-tile-symbol, .tv-many .tv-split-head .tv-tile-symbol { width: 28px; height: 28px; font-size: 19px; }
+.tv-grid.is-cols-3 .tv-split-count, .tv-grid.is-quad .tv-split-count, .tv-many .tv-split-count { display: none; }
+.tv-grid.is-cols-3 .tv-split-empty, .tv-grid.is-quad .tv-split-empty { font-size: 16px; }
