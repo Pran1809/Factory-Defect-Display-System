@@ -1,7 +1,6 @@
 """FastAPI application entry point. Run: uvicorn app.main:app --host 0.0.0.0 --port 8000"""
 import asyncio
 import logging
-import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -21,31 +20,58 @@ logging.basicConfig(level=settings.log_level.upper(),
 log = logging.getLogger("app")
 
 
+# Problems found while starting up on Vercel (safe, secret-free messages). Shown by /api/health.
+STARTUP_PROBLEMS: list[str] = []
+
+
+def _startup_step(name: str, fn) -> None:
+    """Run one startup step. On this PC a failure stops the start (so RUN-APPLICATION notices). On Vercel it is
+    logged and recorded instead: if the ASGI startup raised there, Vercel's runtime would stop the server and every
+    request would fail with a misleading "cannot import name 'vc_handler'" error that hides the real reason."""
+    try:
+        fn()
+    except Exception as e:  # noqa: BLE001
+        if not on_vercel():
+            raise
+        from .services.db_copy import safe_error  # no addresses, passwords or row values in the message
+        msg = f"{name}: {e if isinstance(e, ConfigurationError) else safe_error(e)}"
+        STARTUP_PROBLEMS.append(msg)
+        log.error("startup step failed on Vercel - %s", msg)
+
+
+def _check_media_storage() -> None:
+    if settings.storage_mode == "local":
+        if on_vercel():
+            raise ConfigurationError("Photos and videos are set to be stored on local disk, which Vercel does not keep "
+                                     "(and cannot write). Set MEDIA_STORAGE=supabase, SUPABASE_URL and "
+                                     "SUPABASE_SECRET_KEY in the Vercel project's environment variables.")
+        settings.upload_path.mkdir(parents=True, exist_ok=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
+    STARTUP_PROBLEMS.clear()
     if on_vercel():
-        try:
-            settings.resolved_secret_key()
-        except ConfigurationError as e:  # the message names the setting, never a value
-            log.error("%s", e)
-    if settings.storage_mode == "local":
-        if os.environ.get("VERCEL"):
-            log.error("Photos and videos are set to be stored on local disk, which is NOT kept on Vercel. "
-                      "Set SUPABASE_URL and SUPABASE_SECRET_KEY in the Vercel project's environment variables.")
-        settings.upload_path.mkdir(parents=True, exist_ok=True)
-    log.info("photos and videos are stored in: %s", "Supabase bucket '%s'" % settings.supabase_bucket
-             if settings.storage_mode == "supabase" else settings.upload_path)
+        _startup_step("SECRET_KEY", settings.resolved_secret_key)
+    _startup_step("media storage", _check_media_storage)
+    if not STARTUP_PROBLEMS or settings.storage_mode == "supabase":
+        log.info("photos and videos are stored in: %s", "Supabase bucket '%s'" % settings.supabase_bucket
+                 if settings.storage_mode == "supabase" else settings.upload_path)
     if settings.auto_migrate:
-        run_migrations()
-    ensure_initial_admin()
+        _startup_step("database migrations", run_migrations)
+    _startup_step("database", ensure_initial_admin)
     if not settings.ai_translation_enabled:
         log.warning("AI translation is DISABLED (AI_TRANSLATION_ENABLED=false): no Anthropic requests will be made. "
                     "Hindi and Tamil can still be typed, saved and approved manually.")
     elif not settings.anthropic_api_key:
         log.warning("ANTHROPIC_API_KEY is not set: AI translation is unavailable until it is added. "
                     "Hindi and Tamil can still be typed, saved and approved manually.")
-    log.info("ready - display at /display, admin at /admin")
+    if STARTUP_PROBLEMS:
+        log.error("started with %d problem(s); /api/health reports them: %s", len(STARTUP_PROBLEMS),
+                  " | ".join(STARTUP_PROBLEMS))
+    else:
+        log.info("ready - display at /display, admin at /admin")
     yield
 
 
