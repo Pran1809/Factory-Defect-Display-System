@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .bootstrap import ensure_initial_admin, run_migrations
-from .config import get_settings
+from .config import get_settings, ConfigurationError, on_vercel
 from .routers import auth, complaints, media, parts, public
 from .services.realtime import hub
 
@@ -24,6 +24,11 @@ log = logging.getLogger("app")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
+    if on_vercel():
+        try:
+            settings.resolved_secret_key()
+        except ConfigurationError as e:  # the message names the setting, never a value
+            log.error("%s", e)
     if settings.storage_mode == "local":
         if os.environ.get("VERCEL"):
             log.error("Photos and videos are set to be stored on local disk, which is NOT kept on Vercel. "
@@ -59,6 +64,12 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     return response
+
+
+@app.exception_handler(ConfigurationError)
+async def configuration_error(request: Request, exc: ConfigurationError):
+    log.error("%s", exc)
+    return JSONResponse({"code": "server_misconfigured", "message": str(exc)}, status_code=503)
 
 
 @app.exception_handler(HTTPException)

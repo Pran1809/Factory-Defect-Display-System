@@ -166,8 +166,9 @@ def _client() -> anthropic.Anthropic:
     status = ai_status()
     if not status["available"]:
         raise TranslationError(status["reason"], status["message"], status=503)
+    timeout, retries = s.ai_limits()   # on Vercel: kept inside the function's time limit
     return anthropic.Anthropic(api_key=s.anthropic_api_key.strip(), base_url=s.anthropic_base_url or None,
-                               timeout=s.anthropic_timeout_seconds, max_retries=s.anthropic_max_retries)
+                               timeout=timeout, max_retries=retries)
 
 
 def _no_credit(reason: str) -> bool:
