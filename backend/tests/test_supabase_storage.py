@@ -256,7 +256,9 @@ def test_direct_upload_respects_per_category_limits(admin, bucket, monkeypatch):
     assert ask(admin, cid, p1, label="defective").status_code == 200  # INCORRECT has its own allowance
 
 
-def test_direct_upload_off_with_local_storage(admin):
+def test_direct_upload_off_with_local_storage(admin, monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "media_storage", "local")  # independent of keys in the developer's .env
     cid, (p1, _) = two_parts(admin)
     assert admin.get("/api/admin/upload-limits", headers=H).json()["direct_upload"] is False
     assert ask(admin, cid, p1).json()["code"] == "direct_upload_off"

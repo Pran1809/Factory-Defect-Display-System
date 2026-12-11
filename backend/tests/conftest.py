@@ -81,6 +81,9 @@ def app_client(fake_anthropic, tmp_path_factory):
         "ANTHROPIC_MAX_RETRIES": "0", "ANTHROPIC_TIMEOUT_SECONDS": "1",
         "UPLOAD_DIR": str(tmp_path_factory.mktemp("uploads")), "SECRET_KEY": "test-secret-key-0123456789-abcdefghijklmnop",
         "FRONTEND_DIST": "/nonexistent",
+        # Tests must NEVER reach a real Supabase project, whatever backend/.env contains (environment variables
+        # override .env). Supabase tests install an in-memory stand-in bucket instead.
+        "MEDIA_STORAGE": "local", "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "",
     })
     from sqlalchemy import create_engine, text
     eng = create_engine(TEST_DB)

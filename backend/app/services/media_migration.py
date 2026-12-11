@@ -43,6 +43,7 @@ class Report:
     apply: bool
     log_path: Path | None = None
     results: list[dict] = field(default_factory=list)
+    stopped: bool = False
 
     def add(self, row: dict, status: str, detail: str = "") -> dict:
         entry = {**row, "status": status, "detail": detail, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -138,7 +139,7 @@ def _one(session_factory, local, remote, row: dict, apply: bool, report: Report)
 
 
 def migrate(session_factory, apply: bool = False, limit: int | None = None, log_path: Path | None = None,
-            check_bucket: bool = True, progress=None) -> Report:
+            check_bucket: bool = True, progress=None, stop_on_problem: bool = False) -> Report:
     """Migrate (apply=True) or only inspect (dry run) every row whose file is still local."""
     report = Report(apply=apply, log_path=log_path)
     local = get_store(LOCAL)
@@ -150,6 +151,9 @@ def migrate(session_factory, apply: bool = False, limit: int | None = None, log_
             entry = _one(session_factory, local, remote, row, apply, report)
         if progress:
             progress(entry)
+        if stop_on_problem and entry["status"] in PROBLEMS:
+            report.stopped = True
+            break
     return report
 
 
