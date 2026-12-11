@@ -17,6 +17,7 @@ from ..schemas import ComplaintIn, ComplaintUpdate
 from ..security import require_admin
 from ..serializers import complaint_detail, complaint_summary, event_json
 from ..services import storage
+from .media import direct_uploads_on
 from ..services.lifecycle import (
     change_status, next_complaint_code, publish_blockers, record_event, revoke_approval_if_changed,
 )
@@ -57,7 +58,9 @@ def upload_limits(admin=Depends(require_admin)):
     return {"max_image_mb": s.max_upload_mb, "max_video_mb": s.max_video_mb,
             "max_images_per_part": s.max_images_per_part, "max_videos_per_part": s.max_videos_per_part,
             "image_types": ["image/jpeg", "image/png", "image/webp"], "video_types": ["video/mp4", "video/webm"],
-            "tv_video_max_hold_seconds": s.tv_video_max_hold_seconds}
+            "tv_video_max_hold_seconds": s.tv_video_max_hold_seconds,
+            # true: the browser uploads straight to the Supabase bucket with a one-time link (no secret involved)
+            "direct_upload": direct_uploads_on()}
 
 
 SORTS = {"updated": Complaint.updated_at.desc(), "created": Complaint.created_at.desc(),
@@ -156,11 +159,11 @@ def update_complaint(complaint_id: int, body: ComplaintUpdate, db: Session = Dep
 @router.delete("/complaints/{complaint_id}")
 def delete_complaint(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
     c = load(db, complaint_id, lock=True)
-    files = [m.stored_filename for m in c.media]
+    files = [(m.stored_filename, m.storage_backend) for m in c.media] + [(p.stored_filename, p.storage_backend) for p in c.photos]
     was_published, code = c.status_code == PUBLISHED, c.complaint_code
     db.delete(c)
     db.commit()
-    storage.delete_files(files)
+    storage.delete_stored(files)
     if was_published:
         hub.notify_changed()
     log.info("deleted complaint %s by %s", code, admin.username)

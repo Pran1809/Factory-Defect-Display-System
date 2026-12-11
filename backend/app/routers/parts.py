@@ -60,14 +60,14 @@ def delete_part(part_id: int, db: Session = Depends(get_db), admin=Depends(requi
     if len(c.parts) <= 1:
         err(409, "last_part", "A complaint needs at least one defective part.")
     label = part_label(c, part)
-    files = [m.stored_filename for m in c.media_for(part.id)]
+    files = [(m.stored_filename, m.storage_backend) for m in c.media_for(part.id)]
     c.parts.remove(part)
     db.delete(part)
     db.flush()
     touch(c, admin)
     record_event(db, c, "part_removed", admin.id, note=label)
     out = finish(db, c, admin, affects_display=c.status_code == PUBLISHED)
-    storage.delete_files(files)  # only after the database change succeeded
+    storage.delete_stored(files)  # only after the database change succeeded
     return out
 
 

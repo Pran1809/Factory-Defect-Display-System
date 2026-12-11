@@ -7,15 +7,19 @@ A failed or invalid upload leaves nothing behind. Original files are kept byte-f
 import hashlib
 import os
 import re
+import shutil
+import tempfile
 import uuid
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse
 from PIL import Image
 
 from ..config import get_settings
+from .media_store import LOCAL, SUPABASE, StorageError, get_store
 
 IMAGE_FORMATS = {"JPEG": ("image/jpeg", ".jpg"), "PNG": ("image/png", ".png"), "WEBP": ("image/webp", ".webp")}
 Image.MAX_IMAGE_PIXELS = 60_000_000  # guards against decompression bombs
@@ -104,13 +108,62 @@ def _check_image(path: Path, name: str) -> tuple[str, str, int, int]:
     return mime, ext, width, height
 
 
+def incoming_dir() -> Path:
+    """Temporary folder for files being checked. With Supabase it is the system temp folder (the only writable
+    place on hosts such as Vercel); locally it is next to the uploads so the final move is instant."""
+    s = get_settings()
+    d = Path(tempfile.gettempdir()) / "defect-display-incoming" if s.storage_mode == SUPABASE else s.upload_path / ".incoming"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def limit_bytes(media_type: str) -> int:
+    s = get_settings()
+    return (s.max_video_mb if media_type == "video" else s.max_upload_mb) * 1024 * 1024
+
+
+def too_large(name: str, media_type: str):
+    s = get_settings()
+    what, mb = ("video", s.max_video_mb) if media_type == "video" else ("photo", s.max_upload_mb)
+    _bad(f"'{name}' is larger than the {mb} MB limit for a {what}.", 413, "too_large")
+
+
+def inspect_file(path: Path, name: str) -> ReceivedMedia:
+    """Content-check a complete local file (type by its bytes, size limit, image / video structure).
+    Used for files posted to the server and for files the browser uploaded straight to Supabase."""
+    total = path.stat().st_size
+    if total == 0:
+        _bad(f"'{name}' is empty.")
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        kind = sniff(f.read(256))
+        if kind is None:
+            _bad(f"'{name}' is not a supported file. Use {ACCEPTED}.")
+        if total > limit_bytes(kind[0]):
+            too_large(name, kind[0])
+        f.seek(0)
+        while chunk := f.read(CHUNK):
+            digest.update(chunk)
+    return _checked(path, name, kind, total, digest.hexdigest())
+
+
+def _checked(tmp: Path, name: str, kind: tuple[str, str], total: int, sha: str) -> ReceivedMedia:
+    if kind[0] == "image":
+        mime, ext, width, height = _check_image(tmp, name)
+        return ReceivedMedia(tmp, "image", mime, ext, total, width, height, sha, name)
+    if kind[1] == "mp4":
+        if not _valid_mp4(tmp, total):
+            _bad(f"'{name}' is not a complete MP4 video. Upload it again or re-export it.")
+        return ReceivedMedia(tmp, "video", "video/mp4", ".mp4", total, None, None, sha, name)
+    if total < 1024:
+        _bad(f"'{name}' is not a complete WEBM video.")
+    return ReceivedMedia(tmp, "video", "video/webm", ".webm", total, None, None, sha, name)
+
+
 async def receive(upload: UploadFile) -> ReceivedMedia:
     """Stream, size-check and content-check one uploaded file. Raises HTTPException(400/413) when invalid."""
-    s = get_settings()
     name = safe_display_name(upload.filename)
-    incoming = s.upload_path / ".incoming"
-    incoming.mkdir(parents=True, exist_ok=True)
-    tmp = incoming / f"{uuid.uuid4().hex}.part"
+    tmp = incoming_dir() / f"{uuid.uuid4().hex}.part"
     digest, total, kind, limit = hashlib.sha256(), 0, None, 0
     try:
         with open(tmp, "wb") as out:
@@ -119,38 +172,45 @@ async def receive(upload: UploadFile) -> ReceivedMedia:
                     kind = sniff(chunk[:256])
                     if kind is None:
                         _bad(f"'{name}' is not a supported file. Use {ACCEPTED}.")
-                    limit = (s.max_video_mb if kind[0] == "video" else s.max_upload_mb) * 1024 * 1024
+                    limit = limit_bytes(kind[0])
                 total += len(chunk)
                 if total > limit:
-                    what = "video" if kind[0] == "video" else "photo"
-                    mb = s.max_video_mb if kind[0] == "video" else s.max_upload_mb
-                    _bad(f"'{name}' is larger than the {mb} MB limit for a {what}.", 413, "too_large")
+                    too_large(name, kind[0])
                 digest.update(chunk)
                 out.write(chunk)
         if total == 0 or kind is None:
             _bad(f"'{name}' is empty.")
-        if kind[0] == "image":
-            mime, ext, width, height = _check_image(tmp, name)
-            return ReceivedMedia(tmp, "image", mime, ext, total, width, height, digest.hexdigest(), name)
-        if kind[1] == "mp4":
-            if not _valid_mp4(tmp, total):
-                _bad(f"'{name}' is not a complete MP4 video. Upload it again or re-export it.")
-            return ReceivedMedia(tmp, "video", "video/mp4", ".mp4", total, None, None, digest.hexdigest(), name)
-        if total < 1024:
-            _bad(f"'{name}' is not a complete WEBM video.")
-        return ReceivedMedia(tmp, "video", "video/webm", ".webm", total, None, None, digest.hexdigest(), name)
+        return _checked(tmp, name, kind, total, digest.hexdigest())
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
 
 
-def commit(complaint_id: int, media: ReceivedMedia) -> str:
-    """Move the checked file into place under a random name; returns the path relative to the upload folder."""
-    rel = f"complaint_{complaint_id}/{uuid.uuid4().hex}{media.extension}"
-    path = get_settings().upload_path / rel
+def new_key(complaint_id: int, extension: str) -> str:
+    """Object path of a new file: the same layout as the local upload folder, under a random name."""
+    return f"complaint_{complaint_id}/{uuid.uuid4().hex}{extension}"
+
+
+def storage_failed(e: StorageError):
+    raise HTTPException(502, detail={"code": "storage_unavailable", "message": str(e)}) from e
+
+
+def commit(complaint_id: int, media: ReceivedMedia) -> tuple[str, str]:
+    """Store a checked file under a random name in the active store. Returns (object path, store name)."""
+    store = get_store()
+    key = new_key(complaint_id, media.extension)
+    if store.name == SUPABASE:
+        try:
+            store.put(key, media.tmp_path, media.mime_type)
+        except StorageError as e:
+            storage_failed(e)
+        finally:
+            media.tmp_path.unlink(missing_ok=True)
+        return key, SUPABASE
+    path = get_settings().upload_path / key
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(media.tmp_path, path)
-    return rel
+    shutil.move(str(media.tmp_path), str(path))
+    return key, LOCAL
 
 
 def discard(media: ReceivedMedia) -> None:
@@ -158,16 +218,45 @@ def discard(media: ReceivedMedia) -> None:
 
 
 def file_path(stored_filename: str) -> Path:
-    base = get_settings().upload_path.resolve()
-    p = (base / stored_filename).resolve()
-    if base not in p.parents:
+    try:
+        return get_store(LOCAL).path(stored_filename)
+    except StorageError:
         raise HTTPException(404)
-    return p
+
+
+def delete_stored(items: list[tuple[str, str]]) -> None:
+    """Remove files of deleted rows: (object path, store name) pairs. Only the store the row points to is touched,
+    so the local originals of migrated files stay as a backup."""
+    by_store: dict[str, list[str]] = {}
+    for key, backend in items:
+        by_store.setdefault(backend or LOCAL, []).append(key)
+    for backend, keys in by_store.items():
+        try:
+            get_store(backend).remove(keys)
+        except Exception:  # noqa: BLE001 - never fail a delete that already happened in the database
+            pass
 
 
 def delete_files(stored_filenames: list[str]) -> None:
-    for name in stored_filenames:
+    """Older callers: local files only."""
+    delete_stored([(n, LOCAL) for n in stored_filenames])
+
+
+def serve(key: str, backend: str, mime: str, public: bool):
+    """Response for one stored file: the file itself (local) or a redirect to a short-lived signed link (Supabase).
+    The address the TV and dashboards use (/api/media/<id>/file) never changes."""
+    if (backend or LOCAL) == SUPABASE:
+        store = get_store(SUPABASE)
         try:
-            file_path(name).unlink(missing_ok=True)
-        except Exception:
-            pass
+            url = store.signed_url(key)
+        except StorageError as e:
+            storage_failed(e)
+        keep = max(0, min(store.remaining(key) - 60, 1800))  # the browser may reuse the redirect, never past the link's life
+        cache = f"{'public' if public else 'private'}, max-age={keep}"
+        return RedirectResponse(url, status_code=302, headers={"Cache-Control": cache, "Referrer-Policy": "no-referrer"})
+    path = file_path(key)
+    if not path.exists():
+        raise HTTPException(404)
+    cache = "public, max-age=86400" if public else "private, max-age=300"
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff",
+                                                        "Content-Disposition": "inline"})

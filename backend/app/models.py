@@ -125,6 +125,7 @@ class ComplaintPhoto(TimestampMixin, Base):
     __tablename__ = "complaint_photos"
     __table_args__ = (
         CheckConstraint("classification IN ('correct','defective')", name="ck_photo_classification"),
+        CheckConstraint("storage_backend IN ('local','supabase')", name="ck_photo_storage"),
         Index("ix_photos_complaint_class", "complaint_id", "classification", "sort_order"),
         MYSQL_ARGS,
     )
@@ -141,6 +142,9 @@ class ComplaintPhoto(TimestampMixin, Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey("administrators.id", ondelete="SET NULL"))
+    # Which store holds the file: "local" (upload folder) or "supabase" (bucket). stored_filename is the object path
+    # in both, e.g. "complaint_12/3f9c...e1.jpg".
+    storage_backend: Mapped[str] = mapped_column(String(16), default="local", server_default="local", nullable=False)
 
     complaint: Mapped[Complaint] = relationship(back_populates="photos")
 
@@ -239,6 +243,7 @@ class MediaAttachment(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("media_type IN ('image','video')", name="ck_media_type"),
         CheckConstraint("label IS NULL OR label IN ('correct','defective')", name="ck_media_label"),
+        CheckConstraint("storage_backend IN ('local','supabase')", name="ck_media_storage"),
         Index("ix_media_complaint", "complaint_id", "part_id", "sort_order"),
         MYSQL_ARGS,
     )
@@ -257,6 +262,9 @@ class MediaAttachment(TimestampMixin, Base):
     label: Mapped[str | None] = mapped_column(String(16))
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey("administrators.id", ondelete="SET NULL"))
+    # Which store holds the file: "local" (upload folder) or "supabase" (bucket). stored_filename is the object path
+    # in both, e.g. "complaint_12/3f9c...e1.jpg".
+    storage_backend: Mapped[str] = mapped_column(String(16), default="local", server_default="local", nullable=False)
 
     complaint: Mapped[Complaint] = relationship(back_populates="media")
 

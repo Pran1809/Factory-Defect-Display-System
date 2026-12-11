@@ -41,6 +41,17 @@ class Settings(BaseSettings):
     max_images_per_part: int = 20      # photos per defective part (and for the complaint's general media)
     max_videos_per_part: int = 5       # videos per defective part (and for the complaint's general media)
 
+    # Where photos and videos are kept: "local" (UPLOAD_DIR on this computer), "supabase" (private Supabase Storage
+    # bucket) or "auto" (Supabase when SUPABASE_URL and SUPABASE_SECRET_KEY are set, otherwise local).
+    # The Supabase values are read ONLY by the backend; they never reach the browser or any API response.
+    media_storage: str = "auto"
+    supabase_url: str | None = None
+    supabase_secret_key: str | None = None
+    supabase_bucket: str = "defect-media"
+    supabase_signed_url_seconds: int = 3600   # life of a link to view a photo / video
+    supabase_direct_uploads: bool = True      # browser sends files straight to the bucket (needed on Vercel: 4.5 MB request limit)
+    supabase_timeout_seconds: float = 120
+
     # Smart TV: while a worker plays a video, its complaint stays on screen until it stops, but never longer than this.
     tv_video_max_hold_seconds: int = 180
 
@@ -62,6 +73,16 @@ class Settings(BaseSettings):
         return self.path(self.frontend_dist)
 
     @property
+    def storage_mode(self) -> str:
+        """'supabase' or 'local' (resolves 'auto')."""
+        mode = (self.media_storage or "auto").strip().lower()
+        if mode == "auto":
+            return "supabase" if self.supabase_url and self.supabase_secret_key else "local"
+        if mode not in ("local", "supabase"):
+            raise RuntimeError(f"MEDIA_STORAGE must be auto, local or supabase (not {self.media_storage!r}).")
+        return mode
+
+    @property
     def cors_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
@@ -74,7 +95,11 @@ class Settings(BaseSettings):
         if key_file.exists():
             return key_file.read_text().strip()
         key = secrets.token_urlsafe(48)
-        key_file.write_text(key)
+        try:
+            key_file.write_text(key)
+        except OSError as e:  # read-only hosting such as Vercel: a key that changes per instance would log people out
+            raise RuntimeError("SECRET_KEY is not set and backend/data is read-only here. "
+                               "Set SECRET_KEY (at least 32 random characters) in the host's environment variables.") from e
         return key
 
 

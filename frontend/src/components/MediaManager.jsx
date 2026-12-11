@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { api, fmtSize, upload } from '../api'
+import { api, fmtSize, upload, uploadDirect } from '../api'
 import Modal, { ConfirmDialog } from './Modal'
 
 export const DEFAULT_LIMITS = {
@@ -61,7 +61,7 @@ const MediaManager = forwardRef(function MediaManager(
   const [marking, setMarking] = useState(null)
   const inputRef = useRef(null)
   const propsRef = useRef({})
-  propsRef.current = { onDetail }
+  propsRef.current = { onDetail, direct: !!lim.direct_upload }
 
   useEffect(() => { if (complaintId != null) target.current = { complaintId, partId } }, [complaintId, partId])
 
@@ -82,14 +82,19 @@ const MediaManager = forwardRef(function MediaManager(
       const ctrl = new AbortController()
       controllers.current[next.id] = ctrl
       patch(next.id, { status: 'uploading', progress: 0, error: '' })
-      const form = new FormData()
-      if (pid != null) form.append('part_id', String(pid))
-      if (next.label) form.append('label', next.label)
-      form.append('files', next.file)
+      const opts = { signal: ctrl.signal, onProgress: (p) => patch(next.id, { progress: p }) }
       try {
-        const detail = await upload(`/api/admin/complaints/${cid}/media`, form, {
-          signal: ctrl.signal, onProgress: (p) => patch(next.id, { progress: p }),
-        })
+        let detail
+        if (propsRef.current.direct && pid != null && next.label) {
+          // Straight to the storage bucket (large videos would exceed the hosting request limit otherwise)
+          detail = await uploadDirect(cid, { partId: pid, label: next.label, file: next.file }, opts)
+        } else {
+          const form = new FormData()
+          if (pid != null) form.append('part_id', String(pid))
+          if (next.label) form.append('label', next.label)
+          form.append('files', next.file)
+          detail = await upload(`/api/admin/complaints/${cid}/media`, form, opts)
+        }
         URL.revokeObjectURL(next.preview)
         commit(queueRef.current.filter((q) => q.id !== next.id))
         propsRef.current.onDetail?.(detail)
