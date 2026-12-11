@@ -9,7 +9,7 @@ from ..db import get_db, utcnow
 from ..models import Administrator
 from ..schemas import ChangePasswordIn, LoginIn
 from ..security import (
-    _csrf_check, clear_session_cookie, create_session_token, get_current_admin, hash_password,
+    _csrf_check, clear_session_cookie, create_session_token, find_admin, get_current_admin, hash_password,
     login_throttle, set_session_cookie, verify_password,
 )
 
@@ -29,7 +29,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if login_throttle.blocked(key):
         raise HTTPException(429, detail={"code": "too_many_attempts",
                                          "message": "Too many failed sign-in attempts. Try again in 15 minutes."})
-    admin = db.execute(select(Administrator).where(Administrator.username == body.username.strip())).scalar_one_or_none()
+    admin = find_admin(db, body.username)
     ok = verify_password(body.password, admin.password_hash if admin else _DUMMY_HASH)
     if not admin or not ok or not admin.is_active:
         login_throttle.fail(key)

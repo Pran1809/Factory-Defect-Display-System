@@ -39,6 +39,8 @@ Sign in at `http://localhost:8000/admin` with `admin` / `admin123`. You must set
 
 Until the key is added, **Generate** shows a clear message saying the key is missing. You can still type the Hindi or Tamil yourself and approve it.
 
+To switch AI translation off completely (for example while a key is being replaced), set `AI_TRANSLATION_ENABLED=false` in `backend\.env` and restart. No request is then sent to Anthropic, even if a key is present; the Hindi and Tamil panels say that AI translation is off and **Generate** is disabled. Set it back to `true` (with a valid `ANTHROPIC_API_KEY`) and restart to turn it on again.
+
 The model is set with `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`). If Anthropic retires that model, change this one line. The app reports "model not available" instead of failing silently.
 
 ## 3. Connecting the factory TVs
@@ -102,7 +104,9 @@ frontend/
 database/setup_mysql.sql
 ```
 
-### Database (MySQL, utf8mb4)
+### Database (MySQL locally, or PostgreSQL / Supabase)
+
+The same code runs on MySQL (utf8mb4) or PostgreSQL; `DATABASE_URL` decides. Moving to Supabase PostgreSQL: see `DATABASE-POSTGRES.md`.
 
 | Table | Purpose |
 |---|---|
@@ -167,7 +171,7 @@ Each version stores a hash of the English it was based on, so changing the Engli
 
 ## 6. Developer notes
 
-Run the tests (they need a MySQL database the test user may drop and recreate tables in):
+Run the tests (they need a local MySQL or PostgreSQL test database whose tables they may drop; they refuse hosted databases such as Supabase):
 
 ```
 cd backend

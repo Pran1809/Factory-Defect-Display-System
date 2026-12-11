@@ -17,6 +17,7 @@ from ..schemas import ComplaintIn, ComplaintUpdate
 from ..security import require_admin
 from ..serializers import complaint_detail, complaint_summary, event_json
 from ..services import storage
+from ..services.translator import ai_status
 from .media import direct_uploads_on
 from ..services.lifecycle import (
     change_status, next_complaint_code, publish_blockers, record_event, revoke_approval_if_changed,
@@ -61,6 +62,12 @@ def upload_limits(admin=Depends(require_admin)):
             "tv_video_max_hold_seconds": s.tv_video_max_hold_seconds,
             # true: the browser uploads straight to the Supabase bucket with a one-time link (no secret involved)
             "direct_upload": direct_uploads_on()}
+
+
+@router.get("/ai-status")
+def ai_translation_status(admin=Depends(require_admin)):
+    """Whether the Generate buttons can be used. Never returns the API key."""
+    return ai_status()
 
 
 SORTS = {"updated": Complaint.updated_at.desc(), "created": Complaint.created_at.desc(),

@@ -96,13 +96,22 @@ def upgrade():
         FROM complaints c
         WHERE NOT EXISTS (SELECT 1 FROM defective_parts p WHERE p.complaint_id = c.id)
     """)
+    postgres = op.get_bind().dialect.name == 'postgresql'
     for table in ('tamil_translations', 'hindi_translations'):
-        op.execute(f"""
-            UPDATE {table} t
-            JOIN defective_parts p ON p.complaint_id = t.complaint_id AND p.sort_order = 0
-            SET t.part_id = p.id
-            WHERE t.part_id IS NULL
-        """)
+        if postgres:  # PostgreSQL has no UPDATE ... JOIN; UPDATE ... FROM does the same
+            op.execute(f"""
+                UPDATE {table} AS t
+                SET part_id = p.id
+                FROM defective_parts p
+                WHERE p.complaint_id = t.complaint_id AND p.sort_order = 0 AND t.part_id IS NULL
+            """)
+        else:  # MySQL (unchanged)
+            op.execute(f"""
+                UPDATE {table} t
+                JOIN defective_parts p ON p.complaint_id = t.complaint_id AND p.sort_order = 0
+                SET t.part_id = p.id
+                WHERE t.part_id IS NULL
+            """)
     op.execute("""
         INSERT INTO media_attachments (complaint_id, part_id, media_type, stored_filename, original_filename,
                                        mime_type, size_bytes, width, height, sha256, label, sort_order,

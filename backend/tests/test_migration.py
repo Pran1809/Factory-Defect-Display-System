@@ -2,6 +2,7 @@
 
 Builds a scratch database at revision 0005, fills it with legacy data, upgrades to head in a separate
 process (exactly what the application does at startup) and checks that nothing was lost or changed.
+Runs on MySQL and PostgreSQL (the test user needs permission to create the scratch database).
 """
 import hashlib
 import json
@@ -11,13 +12,17 @@ import sys
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
-from .conftest import TEST_DB
+from app.db import make_engine, normalize_url
+
+from .conftest import TEST_DB, assert_isolated
 
 BACKEND = Path(__file__).resolve().parent.parent
-SCRATCH = TEST_DB.rsplit("/", 1)[0] + "/defect_migration_probe?charset=utf8mb4"
+TEST_URL = normalize_url(TEST_DB)
+POSTGRES = TEST_URL.get_backend_name() == "postgresql"
+SCRATCH = TEST_URL.set(database="defect_migration_probe")
 OLD_FIELDS = ["original_complaint", "customer_requirements", "part_name", "part_number", "drawing_number",
               "batch_number", "material", "defect_category", "quantity_supplied", "quantity_rejected",
               "machine_number", "part_no"]
@@ -35,26 +40,30 @@ def old_hash(row):
 def alembic(target):
     code = ("from alembic import command; from app.bootstrap import alembic_config; "
             f"command.upgrade(alembic_config(), '{target}')")
-    env = {**os.environ, "DATABASE_URL": SCRATCH}
+    env = {**os.environ, "DATABASE_URL": SCRATCH.render_as_string(hide_password=False)}
     r = subprocess.run([sys.executable, "-c", code], cwd=BACKEND, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
 
 
 @pytest.fixture()
 def scratch():
-    admin_url = TEST_DB.rsplit("/", 1)[0] + "/?charset=utf8mb4"
-    root = create_engine(admin_url)
+    assert_isolated()
+    # PostgreSQL creates databases outside a transaction, from the maintenance database "postgres"
+    root = make_engine(TEST_URL.set(database="postgres" if POSTGRES else None), serverless=True,
+                       isolation_level="AUTOCOMMIT")
+    create = ("CREATE DATABASE defect_migration_probe" if POSTGRES
+              else "CREATE DATABASE defect_migration_probe CHARACTER SET utf8mb4")
     try:
-        with root.begin() as c:
+        with root.connect() as c:
             c.execute(text("DROP DATABASE IF EXISTS defect_migration_probe"))
-            c.execute(text("CREATE DATABASE defect_migration_probe CHARACTER SET utf8mb4"))
-    except OperationalError as e:  # the MySQL user may not be allowed to create databases
+            c.execute(text(create))
+    except DBAPIError as e:  # the database user may not be allowed to create databases
         root.dispose()
-        pytest.skip(f"needs permission to create the scratch database defect_migration_probe ({e.orig})")
-    eng = create_engine(SCRATCH)
+        pytest.skip(f"needs permission to create the scratch database defect_migration_probe ({type(e.orig).__name__})")
+    eng = make_engine(SCRATCH, serverless=True)
     yield eng
     eng.dispose()
-    with root.begin() as c:
+    with root.connect() as c:
         c.execute(text("DROP DATABASE IF EXISTS defect_migration_probe"))
     root.dispose()
 
@@ -74,9 +83,9 @@ def test_existing_complaints_survive_the_upgrade(scratch):
         for i, r in enumerate(legacy, 1):
             h = old_hash(r)
             c.execute(text("INSERT INTO tamil_translations (complaint_id,tamil_text,source,source_hash,is_approved) "
-                           "VALUES (:i,'தமிழ் உரை','ai',:h,1)"), dict(i=i, h=h))
+                           "VALUES (:i,'தமிழ் உரை','ai',:h,:ok)"), dict(i=i, h=h, ok=True))
             c.execute(text("INSERT INTO hindi_translations (complaint_id,hindi_text,source,source_hash,is_approved) "
-                           "VALUES (:i,'हिंदी पाठ','ai',:h,0)"), dict(i=i, h=h))
+                           "VALUES (:i,'हिंदी पाठ','ai',:h,:ok)"), dict(i=i, h=h, ok=False))
         c.execute(text("INSERT INTO complaint_photos (complaint_id,classification,stored_filename,original_filename,"
                        "mime_type,size_bytes,width,height,sha256,sort_order) VALUES "
                        "(1,'correct','complaint_1/a.jpg','a.jpg','image/jpeg',10,5,5,'x',0),"
@@ -100,7 +109,7 @@ def test_existing_complaints_survive_the_upgrade(scratch):
         for table in ("tamil_translations", "hindi_translations"):
             rows = c.execute(text(f"SELECT complaint_id, part_id, is_approved FROM {table} ORDER BY id")).all()
             assert [(r[0], r[1]) for r in rows] == [(1, p1["id"]), (2, p2["id"])]
-        assert [r[0] for r in c.execute(text("SELECT is_approved FROM tamil_translations ORDER BY id")).all()] == [1, 1]
+        assert [bool(r[0]) for r in c.execute(text("SELECT is_approved FROM tamil_translations ORDER BY id")).all()] == [True, True]
         media = c.execute(text("SELECT part_id, media_type, stored_filename, label FROM media_attachments ORDER BY sort_order")).all()
         assert [(m[1], m[2], m[3]) for m in media] == [("image", "complaint_1/a.jpg", "correct"),
                                                        ("image", "complaint_1/b.jpg", "defective"),

@@ -13,18 +13,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "backend"))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 
 from app.db import SessionLocal  # noqa: E402
 from app.models import Administrator  # noqa: E402
-from app.security import hash_password, verify_password  # noqa: E402
+from app.security import find_admin, hash_password, verify_password  # noqa: E402
 
 USERNAME, PASSWORD = "admin", "admin123"
 
 
 def main() -> int:
     with SessionLocal() as db:
-        admin = db.execute(select(Administrator).where(Administrator.username == USERNAME)).scalar_one_or_none()
+        admin = find_admin(db, USERNAME)  # any capitalisation, so no second 'Admin' account is ever created
         action = "reset"
         if admin is None:
             admin = Administrator(username=USERNAME, password_hash="", token_version=1)
@@ -37,7 +37,7 @@ def main() -> int:
         db.commit()
         db.refresh(admin)
         ok = verify_password(PASSWORD, admin.password_hash)
-        others = db.execute(select(Administrator.username).where(Administrator.username != USERNAME)).scalars().all()
+        others = db.execute(select(Administrator.username).where(func.lower(Administrator.username) != USERNAME.lower())).scalars().all()
 
     msg = (f"{datetime.now():%Y-%m-%d %H:%M:%S} administrator '{USERNAME}' {action}; "
            f"password check {'OK' if ok else 'FAILED'}; forced change at next sign-in: yes")

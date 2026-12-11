@@ -1,4 +1,4 @@
-"""Test setup: a dedicated MySQL test database and a local stand-in for the Anthropic Messages HTTP API.
+"""Test setup: a dedicated test database (MySQL or PostgreSQL) and a local stand-in for the Anthropic Messages HTTP API.
 
 The stand-in server exists only for tests (tests never spend real API credit). The real
 Anthropic SDK talks to it over HTTP, so request building and error handling are exercised for real.
@@ -6,15 +6,113 @@ Anthropic SDK talks to it over HTTP, so request building and error handling are 
 import io
 import json
 import os
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from PIL import Image
+from sqlalchemy.engine import make_url
 
 TEST_DB = os.environ.get("TEST_DATABASE_URL",
                          "mysql+pymysql://defect:defectpass@localhost:3306/defect_test?charset=utf8mb4")
+# Hosts of hosted databases. The test suite empties its database, so it refuses to run against any of these.
+HOSTED = ("supabase.co", "supabase.com", "pooler.supabase", "neon.tech", "rds.amazonaws.com", "aivencloud.com")
+
+
+def check_test_database(url) -> None:
+    """Refuse anything that is not clearly a disposable, local test database.
+    Takes a URL object so that a failure report shows the address with the password masked (***)."""
+    from sqlalchemy.engine import make_url
+    u = make_url(url)
+    url = u  # noqa: F841  - only the masked form appears in tracebacks from here on
+    host, name = (u.host or "").lower(), (u.database or "").lower()
+    if any(h in host for h in HOSTED):
+        raise pytest.UsageError(f"TEST_DATABASE_URL points to a hosted database ({host}). Tests empty their database "
+                                "and must only run against a local test database.")
+    if "test" not in name:
+        raise pytest.UsageError(f"TEST_DATABASE_URL database '{name}' does not look like a test database "
+                                "(its name must contain 'test'). Tests drop every table in it.")
+    for real in REAL_DATABASE_URLS:
+        if make_url(real).database == u.database and (make_url(real).host or "") == (u.host or ""):
+            raise pytest.UsageError("TEST_DATABASE_URL is the same database as DATABASE_URL. Use a separate test database.")
+
+
+def _env_file_value(key: str) -> str | None:
+    """A value from backend/.env (the application's real settings), without loading the rest."""
+    from pathlib import Path
+    env = Path(__file__).resolve().parent.parent / ".env"
+    if not env.exists():
+        return None
+    for line in env.read_text(encoding="utf-8-sig").splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k.strip() == key:
+            return v.split(" #")[0].strip().strip('"').strip("'") or None
+    return None
+
+
+
+# The application's real database(s), captured when the tests start (the app_client fixture later points
+# DATABASE_URL at the test database).
+REAL_DATABASE_URLS = [u for u in (os.environ.get("DATABASE_URL"), _env_file_value("DATABASE_URL")) if u]
+
+# ---- Isolation, applied the moment the test package loads, BEFORE any test or fixture can read the settings ----
+# Environment variables override backend/.env, so nothing below can reach the real database, the real upload folder,
+# the real Supabase project or the real Anthropic account.
+check_test_database(make_url(TEST_DB))  # aborts the whole run for a hosted / real / non-test database
+TEST_UPLOADS = tempfile.mkdtemp(prefix="defect-display-test-uploads-")
+os.environ.update({
+    "DATABASE_URL": TEST_DB, "INITIAL_ADMIN_USERNAME": "admin", "INITIAL_ADMIN_PASSWORD": "admin123",
+    "ANTHROPIC_API_KEY": "sk-ant-test-key", "ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_MODEL": "test-model",
+    "ANTHROPIC_MAX_RETRIES": "0", "ANTHROPIC_TIMEOUT_SECONDS": "1",
+    "AI_TRANSLATION_ENABLED": "true",  # the tests talk to the local stand-in server below, never to Anthropic
+    "UPLOAD_DIR": TEST_UPLOADS, "SECRET_KEY": "test-secret-key-0123456789-abcdefghijklmnop",
+    "FRONTEND_DIST": "/nonexistent",
+    # Supabase tests install an in-memory stand-in bucket instead of the real project.
+    "MEDIA_STORAGE": "local", "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "",
+    "DATABASE_SSL": "auto",
+})
+
+
+def assert_isolated() -> None:
+    """Forget any settings, engine or storage client created earlier, then prove the app now points only at test
+    resources. Stops the whole run otherwise (never prints connection strings)."""
+    from pathlib import Path
+    import app.db as appdb
+    from app.config import get_settings
+    from app.services import media_store
+    get_settings.cache_clear()
+    if appdb._engine is not None:
+        appdb._engine.dispose()
+        appdb._engine = appdb._SessionLocal = None
+    media_store._stores.clear()
+    s = get_settings()
+    got, want = appdb.normalize_url(s.database_url), appdb.normalize_url(TEST_DB)
+    problems = []
+    if (got.host, got.port, got.database) != (want.host, want.port, want.database):
+        problems.append("the database is not the test database")
+    if s.storage_mode != "local" or s.supabase_secret_key or s.supabase_url:
+        problems.append("Supabase storage is configured")
+    if Path(TEST_UPLOADS).resolve() not in (Path(s.upload_path).resolve(), *Path(s.upload_path).resolve().parents):
+        problems.append("the upload folder is not the temporary test folder")
+    if s.anthropic_api_key != "sk-ant-test-key":
+        problems.append("a real Anthropic key is configured")
+    if problems:
+        pytest.exit("Test isolation check failed: " + "; ".join(problems) + ". Nothing further was run.", returncode=3)
+
+
+def reset_test_database(url: str) -> None:
+    """Drop every table in the test database, on MySQL or PostgreSQL (foreign keys are handled in order)."""
+    from sqlalchemy import MetaData
+    from app.db import make_engine
+    eng = make_engine(url, serverless=True)
+    try:
+        meta = MetaData()
+        meta.reflect(bind=eng)
+        meta.drop_all(bind=eng)
+    finally:
+        eng.dispose()
 
 
 class FakeAnthropic(BaseHTTPRequestHandler):
@@ -73,30 +171,17 @@ def fake_anthropic():
 
 
 @pytest.fixture(scope="session")
-def app_client(fake_anthropic, tmp_path_factory):
+def app_client(fake_anthropic):
     _, base_url = fake_anthropic
-    os.environ.update({
-        "DATABASE_URL": TEST_DB, "INITIAL_ADMIN_USERNAME": "admin", "INITIAL_ADMIN_PASSWORD": "admin123",
-        "ANTHROPIC_API_KEY": "sk-ant-test-key", "ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_MODEL": "test-model",
-        "ANTHROPIC_MAX_RETRIES": "0", "ANTHROPIC_TIMEOUT_SECONDS": "1",
-        "UPLOAD_DIR": str(tmp_path_factory.mktemp("uploads")), "SECRET_KEY": "test-secret-key-0123456789-abcdefghijklmnop",
-        "FRONTEND_DIST": "/nonexistent",
-        # Tests must NEVER reach a real Supabase project, whatever backend/.env contains (environment variables
-        # override .env). Supabase tests install an in-memory stand-in bucket instead.
-        "MEDIA_STORAGE": "local", "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "",
-    })
-    from sqlalchemy import create_engine, text
-    eng = create_engine(TEST_DB)
-    with eng.begin() as conn:  # fresh schema for every test run
-        conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
-        for (t,) in conn.execute(text("SHOW TABLES")).all():
-            conn.execute(text(f"DROP TABLE `{t}`"))
-        conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
-    eng.dispose()
+    os.environ["ANTHROPIC_BASE_URL"] = base_url
+    assert_isolated()
+    reset_test_database(TEST_DB)  # fresh schema for every test run
     from fastapi.testclient import TestClient
     from app.main import app
     with TestClient(app) as client:
         yield client
+    import shutil
+    shutil.rmtree(TEST_UPLOADS, ignore_errors=True)
 
 
 H = {"X-Requested-With": "XMLHttpRequest"}
