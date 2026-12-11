@@ -10,13 +10,14 @@ from ..models import Complaint, DefectivePart
 
 log = logging.getLogger("translator")
 
-MAX_SENTENCES = 4
+MAX_SENTENCES = 2
+MAX_CHARS = 200  # about what two lines of the TV hold
 
 SYSTEM_PROMPT_TA = """You are a manufacturing quality engineer. Translate an English customer complaint into complete, accurate, natural Tamil for factory shop-floor workers.
 
 Length and format (strict):
-- Exactly 3 to 4 complete sentences, in ONE paragraph. Never more than 4 sentences. Every sentence must be finished.
-- Translate the COMPLETE meaning of the complaint. Put every important defect detail, quantity, measured value and specification limit into those sentences (you may join details with commas inside a sentence). Completeness and accuracy matter more than making it short.
+- The text is shown on a factory TV in at most 2 lines. Write 1 or 2 short, complete sentences in ONE paragraph, about 160 characters in total. Never more than 2 sentences. Every sentence must be finished.
+- Keep the COMPLETE meaning with concise wording. State, in this order: what is wrong, how many parts, the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
 - No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
 
 Rules:
@@ -28,15 +29,15 @@ Rules:
 
 Example
 Input: "12 out of 100 pipes were found with an outer diameter of 50.25-50.38 mm, exceeding the specified limit of 50.00 +/- 0.10 mm. This may cause fitting problems during assembly."
-Output: சோதனை செய்யப்பட்ட 100 குழாய்களில் 12 குழாய்களின் வெளிப்புற விட்டம் அனுமதிக்கப்பட்ட அளவை விட அதிகமாக உள்ளது. குறிப்பிடப்பட்ட அளவு 50.00 ± 0.10 mm ஆகும், ஆனால் அளவீடு 50.25–50.38 mm என பதிவாகியுள்ளது. இந்த அளவு வேறுபாடு பொருத்தும்போது சிக்கல்களை ஏற்படுத்தலாம். எனவே, பயன்படுத்துவதற்கு முன் குழாய்களின் அளவை சரிபார்க்க வேண்டும்."""
+Output: 100 குழாய்களில் 12 குழாய்களின் வெளிப்புற விட்டம் 50.25-50.38 mm உள்ளது; அனுமதிக்கப்பட்ட அளவு 50.00 +/- 0.10 mm. இதனால் பொருத்தும்போது சிக்கல் ஏற்படலாம்."""
 
 TAMIL_CHARS = re.compile(r"[஀-௿]")
 HINDI_CHARS = re.compile(r"[ऀ-ॿ]")  # Devanagari
 SYSTEM_PROMPT_HI = """You are a manufacturing quality engineer. Translate an English customer complaint into complete, accurate, natural Hindi for factory shop-floor workers.
 
 Length and format (strict):
-- Exactly 3 to 4 complete sentences, in ONE paragraph. Never more than 4 sentences. Every sentence must be finished. End each sentence with the Hindi full stop (।) or a full stop (.).
-- Translate the COMPLETE meaning of the complaint. Put every important defect detail, quantity, measured value and specification limit into those sentences. Completeness and accuracy matter more than making it short.
+- The text is shown on a factory TV in at most 2 lines. Write 1 or 2 short, complete sentences in ONE paragraph, about 160 characters in total. Never more than 2 sentences. Every sentence must be finished. End each sentence with the Hindi full stop (।) or a full stop (.).
+- Keep the COMPLETE meaning with concise wording. State, in this order: what is wrong, how many parts, the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
 - No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
 
 Rules:
@@ -48,7 +49,7 @@ Rules:
 
 Example
 Input: "12 out of 100 pipes were found with an outer diameter of 50.25-50.38 mm, exceeding the specified limit of 50.00 +/- 0.10 mm. This may cause fitting problems during assembly."
-Output: जांच किए गए 100 पाइपों में से 12 पाइपों का बाहरी व्यास 50.25-50.38 mm पाया गया, जो निर्धारित सीमा 50.00 ± 0.10 mm से अधिक है। इन पाइपों को असेंबली के समय फिटिंग में समस्या हो सकती है। इसलिए पाइपों के आकार की जांच करें।"""
+Output: 100 में से 12 पाइपों का बाहरी व्यास 50.25-50.38 mm है, जबकि सीमा 50.00 +/- 0.10 mm है। इससे असेंबली में फिटिंग की समस्या हो सकती है।"""
 
 PROMPTS = {"ta": SYSTEM_PROMPT_TA, "hi": SYSTEM_PROMPT_HI}
 SCRIPTS = {"ta": (TAMIL_CHARS, "Tamil"), "hi": (HINDI_CHARS, "Hindi")}
@@ -122,8 +123,9 @@ def check_output(text: str, c: Complaint, part: DefectivePart, lang: str = "ta")
     source = f"{part.description}\n{c.customer_requirements or ''}"
     warnings = []
     n = sentence_count(text)
-    if n > MAX_SENTENCES:
-        warnings.append(f"The {name} text has {n} sentences. The target is 3 to 4, so please shorten it.")
+    if n > MAX_SENTENCES or len(text) > MAX_CHARS:
+        warnings.append(f"The {name} text has {n} sentences and {len(text)} characters. The TV shows 2 lines at a time, "
+                        "so aim for 1 to 2 sentences and about 160 characters. Longer text is shown in turns.")
     for label, value in (("Part Number", part.part_number), ("Part name", c.part_name), ("Product ID", c.part_number),
                          ("Plant", c.plant), ("Drawing number", c.drawing_number),
                          ("Machine number", c.machine_number), ("Batch number", c.batch_number)):

@@ -24,6 +24,7 @@ def media_json(m: MediaAttachment) -> dict:
 
 
 # Historical fields of complaints created before parts existed. Kept and shown, never edited.
+# The exception is quantity_supplied, which is on the form; it stays in this group because the screens read it here.
 LEGACY = ("customer_name", "part_name", "part_number", "drawing_number", "machine_number", "batch_number",
           "quantity_supplied")
 
@@ -89,7 +90,7 @@ def complaint_detail(c: Complaint) -> dict:
         "id": c.id, "complaint_code": c.complaint_code, "complaint_type": c.complaint_type, "plant": c.plant,
         "material": c.material, "customer_requirements": c.customer_requirements,
         "inspection_date": c.inspection_date.isoformat() if c.inspection_date else None,
-        "legacy": legacy_json(c),
+        "quantity_supplied": c.quantity_supplied, "legacy": legacy_json(c),
         "parts": [part_detail(c, p, i) for i, p in enumerate(c.parts, 1)],
         "general_media": [media_json(m) for m in c.media_for(None)],
         "status": c.status_code, "status_label": c.status.label if c.status else c.status_code,

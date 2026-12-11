@@ -67,6 +67,7 @@ class ComplaintIn(BaseModel):
     plant: str | None = Field(None, max_length=100, validate_default=True)
     material: str | None = Field(None, max_length=200)
     inspection_date: date | None = None
+    quantity_supplied: int | None = Field(None, ge=0, le=100_000_000)
     customer_requirements: str | None = Field(None, max_length=20000)
     parts: list[PartIn] = Field(min_length=1, max_length=50)
 
@@ -95,12 +96,18 @@ class ComplaintUpdate(BaseModel):
     plant: str | None = Field(None, max_length=100)
     material: str | None = Field(None, max_length=200)
     inspection_date: date | None = None
+    quantity_supplied: int | None = Field(None, ge=0, le=100_000_000)
     customer_requirements: str | None = Field(None, max_length=20000)
 
     @field_validator("plant", "material", "customer_requirements", mode="before")
     @classmethod
     def strip_text(cls, v):
         return _clean(v)
+
+
+class MediaLabelIn(BaseModel):
+    """The mark shown on a photo: correct, defective or none (null)."""
+    label: Literal["correct", "defective"] | None
 
 
 class TamilIn(BaseModel):

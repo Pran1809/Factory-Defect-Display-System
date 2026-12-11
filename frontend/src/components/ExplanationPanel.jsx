@@ -93,6 +93,9 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
       {warnings.length > 0 && <div className="callout callout-amber"><strong>Check before approving</strong><ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}
       <textarea ref={area} lang={c.lang} className={`${c.cls} tamil-area`} rows={7} value={text} aria-label={`${c.name} explanation text`}
         onChange={(e) => setText(e.target.value)} disabled={busy === 'generate'} />
+      {text.trim().length > 200 && (
+        <p className="muted small">{text.trim().length} characters. The TV shows 2 lines at a time, so longer text is shown in turns. About 160 characters fit at once.</p>
+      )}
       <div className="expl-actions">
         {stored?.is_approved && !dirty && state === 'approved' && <span className="muted small">Approved {fmtDateTime(stored.approved_at)}</span>}
         {dirty && <span className="muted small">Edited, not saved</span>}

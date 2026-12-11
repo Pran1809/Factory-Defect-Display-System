@@ -68,7 +68,7 @@ def test_full_lifecycle(admin, fake_anthropic):
     assert sent["path"] == "/v1/messages" and sent["key"] == "sk-ant-test-key"
     assert sent["body"]["model"] == "test-model" and sent["body"]["max_tokens"] > 0
     system, user = sent["body"]["system"], sent["body"]["messages"][0]["content"]
-    assert "Keep these EXACTLY as written in English" in system and "Never more than 4 sentences" in system
+    assert "Keep these EXACTLY as written in English" in system and "Never more than 2 sentences" in system
     assert part()["description"] in user and REQ in user and "Plant: Plant A" in user and "Part Number: BR-2207" in user
     from app.services.translator import tidy
     p = r.json()["parts"][0]
@@ -223,7 +223,8 @@ def test_long_description_tamil_is_saved_complete_and_shown(admin, fake_anthropi
     pid = d["parts"][0]["id"]
     fake.mode, fake.reply = "ok", LONG_TAMIL
     r = admin.post(f"/api/admin/parts/{pid}/translation/generate", headers=H)
-    assert r.status_code == 200 and r.json()["warnings"] == [], r.text
+    assert r.status_code == 200, r.text
+    assert len(r.json()["warnings"]) == 1 and "shown in turns" in r.json()["warnings"][0]  # long, but kept complete
     assert fake.requests[-1]["body"]["max_tokens"] >= 2000
     assert r.json()["parts"][0]["translation"]["tamil_text"] == LONG_TAMIL
     assert admin.post(f"/api/admin/parts/{pid}/translation/approve", json={}, headers=H).status_code == 200
@@ -303,7 +304,10 @@ def test_tamil_is_tidied_and_length_checked(admin, fake_anthropic):
     assert "•" not in text and "\n" not in text
     fake.reply = "இது முதல் வாக்கியம். இது இரண்டாம் வாக்கியம். இது மூன்றாம் வாக்கியம். இது நான்காம் வாக்கியம். இது ஐந்தாம் வாக்கியம்."
     r = admin.post(f"/api/admin/parts/{pid}/translation/generate", headers=H)
-    assert any("3 to 4" in w for w in r.json()["warnings"])
+    assert any("1 to 2 sentences" in w for w in r.json()["warnings"])
+    fake.reply = "இது ஒரு சிறிய சோதனை வாக்கியம்."  # short enough for the TV: no warning about length
+    r = admin.post(f"/api/admin/parts/{pid}/translation/generate", headers=H)
+    assert not any("1 to 2 sentences" in w for w in r.json()["warnings"])
 
 
 def test_hindi_and_tamil_use_the_same_configured_anthropic_call(admin, fake_anthropic):

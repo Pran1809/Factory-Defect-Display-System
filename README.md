@@ -1,6 +1,6 @@
 # Defect Display
 
-Manufacturing defect management with a Smart TV display. Supervisors enter customer complaints and upload **correct** and **defective** part photographs separately. They generate a Tamil explanation with GPT, review and approve it, then publish. Every factory screen on the network then shows the complaint automatically.
+Manufacturing defect management with a Smart TV display. Supervisors enter customer complaints about one or more defective parts, with photos and videos. If they want, they generate Hindi and Tamil explanations with Claude, then review and approve them. Once a complaint is published, every factory screen on the network shows it automatically.
 
 - **Landing page:** `http://SERVER:8000/`
 - **Administrator:** `http://SERVER:8000/admin`
@@ -37,7 +37,7 @@ Sign in at `http://localhost:8000/admin` with `admin` / `admin123`. You must set
 2. Put it in `backend\.env`: `ANTHROPIC_API_KEY=sk-ant-...`
 3. Double-click `STOP-APPLICATION.bat`, then `RUN-APPLICATION.bat`.
 
-Until the key is added, **Generate Tamil explanation** shows a clear message saying the key is missing. You can still type the Tamil manually and approve it.
+Until the key is added, **Generate** shows a clear message saying the key is missing. You can still type the Hindi or Tamil yourself and approve it.
 
 The model is set with `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`). If Anthropic retires that model, change this one line. The app reports "model not available" instead of failing silently.
 
@@ -50,24 +50,34 @@ The model is set with `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`). If Anthro
 
 What the display does:
 
-- It is always 16:9. Text is never cut off: long complaints are split into "Page 1 of 3" slides.
-- It updates within about a second when you publish, unpublish, edit or archive a complaint (WebSocket).
+- **One complaint is one slide.** The plant, every defective part, every photo and video, and the English, Hindi and Tamil text are shown together. It is always 16:9.
+- **English is the largest text.** Hindi and Tamil are smaller and take at most 2 lines each. A language without approved text is left out.
+- **The layout follows the content:** one part gets one large gallery; 2 to 4 parts each have their own gallery; with more parts, one very large gallery names the part it is showing.
+- **Nothing is cut off.** Text that does not fit, and more than 6 parts, change pages inside the same slide ("1/2"). Galleries move through their files. What did not get its turn continues the next time the complaint is shown.
+- **20 seconds per complaint**, then the next one. **PREVIOUS** and **NEXT** (also the arrow keys or Page Up / Page Down) change the complaint at once and restart the 20 seconds.
+- **Using a gallery or video** restarts the 20 seconds and stops the automatic movement on that slide. While a worker plays a video the complaint waits for it, up to `TV_VIDEO_MAX_HOLD_SECONDS` (180 by default). Videos that start by themselves are muted and do not extend the 20 seconds.
+- It updates within about a second when you publish, unpublish, edit or archive a complaint (WebSocket). The complaint on screen keeps its remaining time.
 - If WebSockets are blocked on the network, it checks for changes every 15 seconds instead.
 - If the server goes down, it keeps showing the last content, says "Offline", and reconnects on its own.
 
 ## 4. Daily use
 
-1. **New complaint:** fill in the part details and paste the customer's English complaint. Click **Create complaint**.
-2. **Photographs:** drop images into **CORRECT PART** and **DEFECTIVE PART**. The two areas are separate and never mix. You can replace or remove any photo.
-3. **Generate Tamil explanation:** read it, correct anything wrong in the text box, then click **Approve Tamil**.
-4. **Publish:** the side panel lists anything still missing, such as photos or approval.
+1. **New complaint:** choose **Single-Part** or **Multiple-Part**. Enter the **plant** (required) and, if you have them, the material, inspection date, quantity supplied and customer requirements.
+2. **Defective parts:** describe the defect of each part in English (required). Part number, defect category and rejected quantity are optional.
+3. **Photos and videos (optional):** add them to a part, or to the complaint in general. Mark a photo as **Correct part** or **Defective part** to show a ✓ or ✕ on it. You can change or remove the mark at any time.
+4. Click **Create complaint**.
+5. **Hindi and Tamil (optional):** for each part, click **Generate**, read the text, correct anything wrong, then approve it.
+6. **Publish:** the side panel lists anything still missing.
 
 Rules the server enforces (not only the browser):
 
-- Publishing needs at least one correct photo, one defective photo and an **approved** Tamil explanation.
-- Editing the English text or part details **withdraws** the Tamil approval. If the complaint was on the display, it is taken off automatically until you approve the Tamil again.
-- Removing the last correct or defective photo of a published complaint also takes it off the display.
-- A new Tamil draft on a published complaint does **not** remove it. The display keeps the last approved text until you approve the new one.
+- Publishing needs at least one defective part, and a description for every part. Photos, videos and translations are optional.
+- Hindi and Tamil appear on the display only after they are **approved**.
+- Editing a part's description, number, category or rejected quantity **withdraws** the approval of that part's explanations. Editing the material, quantity supplied or customer requirements withdraws it for every part. The complaint stays on the display in English until you approve the text again.
+- Changing the plant, inspection date, photos or videos does not affect approvals.
+- A new draft on a published complaint does not change the display. It keeps the last approved text until you approve the new one.
+
+The **rejection rate** on the public dashboard counts only published complaints that have a quantity supplied.
 
 ---
 
@@ -77,18 +87,18 @@ Rules the server enforces (not only the browser):
 backend/
   app/main.py            FastAPI app, serves the API, WebSocket and frontend/dist
   app/models.py          tables (SQLAlchemy)
-  app/routers/           auth.py, complaints.py (admin), public.py (display, photos, WebSocket)
+  app/routers/           auth.py, complaints.py, parts.py, media.py (admin), public.py (display, files, WebSocket)
   app/services/
-    lifecycle.py         complaint IDs, publish rules, Tamil approval validity
+    lifecycle.py         complaint IDs, publish rules, translation approval validity
     translator.py        Anthropic Messages API call, prompt, error handling, output checks
-    storage.py           image validation and storage
+    storage.py           photo and video validation and storage
     realtime.py          WebSocket broadcast hub
   migrations/            Alembic migrations (applied automatically at start-up)
   tests/                 pytest suite (runs against a real MySQL database)
 frontend/
   src/pages/             landing, login, password setup, dashboard, complaint editor
-  src/components/        photo zones, overlays, preview modal, dialogs
-  src/display/           TV display, text fitting/pagination, live feed
+  src/components/        part cards, media manager, explanation panels, preview, dialogs
+  src/display/           TV display: one-slide layouts, text fitting, galleries, rotation, live feed
 database/setup_mysql.sql
 ```
 
@@ -98,10 +108,12 @@ database/setup_mysql.sql
 |---|---|
 | `administrators` | username, bcrypt hash, must-change-password flag, token version (for logout) |
 | `publication_statuses` | lookup: draft, published, unpublished, archived |
-| `complaints` | all complaint fields; FK to status; published/unpublished/archived timestamps |
+| `complaints` | type, plant and other common details; FK to status; published/unpublished/archived timestamps |
+| `defective_parts` | one row per defective part: number, category, description, rejected quantity, order |
+| `media_attachments` | photos and videos of a part or of the whole complaint: file path and details, SHA-256, optional `correct`/`defective` mark, order |
 | `complaint_sequences` | per-year counter for `CMP-YYYY-NNNN`, allocated under a row lock |
-| `complaint_photos` | classification (`correct`/`defective`, CHECK constraint), file metadata, SHA-256, order |
-| `tamil_translations` | every Tamil version: source (ai/manual/ai_edited), model, approval, hash of the English it was written for |
+| `complaint_photos` | historical: photos from before parts existed, kept as a record |
+| `tamil_translations`, `hindi_translations` | every version of each part's explanation: source (ai/manual/ai_edited), model, approval, hash of the English it was written for |
 | `publication_events` | complaint history (who did what, when) |
 
 Migrations are versioned and additive. Starting the app runs `alembic upgrade head`, which never drops data.
@@ -110,19 +122,26 @@ Migrations are versioned and additive. Starting the app runs `alembic upgrade he
 
 `draft` → `published` ⇄ `unpublished` → `archived` → (restore) `unpublished`. **Pending** on the dashboard means draft + unpublished. Delete is permanent and asks for confirmation.
 
-### Photos
+### Photos and videos
 
-Original files are stored unchanged in `backend/uploads/complaint_<id>/`. The ✓ and ✕ marks are drawn by the interface on top of each image, never burned into the file. The server checks every file's real content (not just its name). It accepts JPEG, PNG and WEBP up to 10 MB each and rejects very large pixel counts. Photos of unpublished complaints are only visible to a signed-in administrator.
+Original files are stored unchanged in `backend/uploads/complaint_<id>/`. The ✓ and ✕ marks are drawn by the interface on top of each image, never burned into the file. The server checks every file's real content (not just its name) and rejects photos with very large pixel counts.
 
-### Tamil translation
+| | Formats | Largest file | Per part |
+|---|---|---|---|
+| Photos | JPEG, PNG, WEBP | 10 MB | 20 |
+| Videos | MP4, WEBM | 150 MB | 5 |
 
-The backend sends the complaint, requirements and identifiers to Claude (Anthropic Messages API) with instructions to:
+General media of a complaint has the same limits. Change them in `backend/.env` (see `.env.example`). Files of unpublished complaints are only visible to a signed-in administrator.
+
+### Hindi and Tamil explanations
+
+For each part, the backend sends the defect description, customer requirements and identifiers to Claude (Anthropic Messages API) with instructions to:
 
 - keep part names, part numbers, drawing numbers, batch numbers, codes and every measurement and unit in English;
-- understand the whole complaint, then explain it in simple, natural Tamil (not word for word): what went wrong, what the defect means, the possible impact and what workers should check;
-- leave nothing out and invent nothing: no numbers, names or facts that are not in the original.
+- give the complete meaning in 1 to 2 short, natural sentences (about 160 characters), so it fits 2 lines on the TV;
+- invent nothing: no numbers, causes, fixes or facts that are not in the original.
 
-The reply is rejected if it is empty, "N/A" or not actually Tamil. The admin sees a warning if a part number or batch number that appears in the complaint is missing from the Tamil.
+The reply is rejected if it is empty, "N/A", cut off or not in the right script. The admin sees a warning if it is too long for 2 lines, or if an identifier that appears in the complaint (such as a part number) is missing from it.
 
 Errors that are handled with clear messages:
 
@@ -132,11 +151,12 @@ Errors that are handled with clear messages:
 - timeout
 - network failure
 
-Each Tamil version stores a hash of the English it was based on, so changing the English automatically makes the old approval invalid.
+Each version stores a hash of the English it was based on, so changing the English automatically makes the old approval invalid.
 
 ### Security
 
-- bcrypt passwords; the first sign-in forces a password change.
+- bcrypt passwords; the first sign-in forces a password change, and so does a password reset.
+- The key that signs login sessions is created on each PC (`backend/data/secret_key`, or `SECRET_KEY` in `backend/.env`). Never copy or share `backend/data` or `backend/.env`: anyone with that key can sign in as administrator.
 - Session tokens are stored in an HttpOnly, SameSite=Strict cookie. Logout invalidates the token on the server.
 - Every admin route checks the session on the server. Changes also require a custom header, which protects against requests forged from other sites.
 - Failed sign-ins are limited to 8 per 15 minutes per IP address.
@@ -169,7 +189,7 @@ npm run build    # writes frontend/dist, which the backend serves
 
 Run a single server process (one uvicorn worker). The live-update hub lives in memory, so several workers would not share updates. One process is plenty for a factory.
 
-Display options: `/display?speed=1.5` makes each slide stay 1.5× longer (values from 0.25 to 4).
+Display options: `/display?speed=1.5` makes each complaint stay 1.5× longer (values from 0.25 to 4).
 
 ## 7. Troubleshooting
 
@@ -181,4 +201,4 @@ Display options: `/display?speed=1.5` makes each slide stay 1.5× longer (values
 | "Anthropic rejected the API key" | Copy the key again, without spaces, into `.env`, then restart. |
 | "no API credit left" | Add credit in Plans & Billing at console.anthropic.com. |
 | "model not available" | Set `ANTHROPIC_MODEL` to a model your Anthropic account can use. |
-| Forgot admin password | Delete the row in `administrators`: `DELETE FROM administrators;`. Restart the app; it creates `admin` / `admin123` again with a forced password change. |
+| Forgot admin password | Double-click `RESET-ADMIN-PASSWORD.bat`, then sign in with `admin` / `admin123`. You must choose a new password straight away. No data is lost. |

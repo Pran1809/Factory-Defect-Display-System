@@ -293,3 +293,47 @@ def test_plant_is_independent_of_product_id_and_listed(admin):
     assert "Burr" in admin.get("/api/admin/defect-categories", headers=H).json()
     s = lst["items"][0]
     assert s["part_count"] == 1 and s["part_numbers"] == ["BR-2207"] and s["media"] == {"images": 0, "videos": 0}
+
+
+def test_photo_marks(admin):
+    """A photo can be marked at upload or later; the display shows the mark. Videos are never marked."""
+    d = three(admin)
+    cid, pid = d["id"], d["parts"][0]["id"]
+    r = admin.post(f"/api/admin/complaints/{cid}/media", data={"part_id": str(pid), "label": "correct"}, headers=H,
+                   files=[("files", jpg("good.jpg")), ("files", ("v.mp4", mp4_bytes(), "video/mp4"))])
+    assert r.status_code == 201, r.text
+    photo, video = r.json()["parts"][0]["media"]
+    assert (photo["label"], video["label"]) == ("correct", None)
+    plain = add_media(admin, cid, [jpg("plain.jpg")]).json()["general_media"][0]
+    assert plain["label"] is None
+
+    assert admin.post(f"/api/admin/complaints/{cid}/publish", headers=H).status_code == 200
+    r = admin.put(f"/api/admin/media/{photo['id']}", json={"label": "defective"}, headers=H)
+    assert r.status_code == 200 and r.json()["parts"][0]["media"][0]["label"] == "defective"
+    assert feed_item(admin, cid)["parts"][0]["media"][0]["label"] == "defective"
+    r = admin.put(f"/api/admin/media/{photo['id']}", json={"label": None}, headers=H)
+    assert r.json()["parts"][0]["media"][0]["label"] is None
+    actions = [e["action"] for e in admin.get(f"/api/admin/complaints/{cid}/history", headers=H).json()]
+    assert actions.count("media_marked") == 2
+
+    assert admin.put(f"/api/admin/media/{video['id']}", json={"label": "correct"}, headers=H).json()["code"] == "not_a_photo"
+    assert admin.put(f"/api/admin/media/{photo['id']}", json={"label": "maybe"}, headers=H).status_code == 422
+    assert admin.put(f"/api/admin/media/{photo['id']}", json={}, headers=H).status_code == 422
+    assert admin.put("/api/admin/media/999999", json={"label": "correct"}, headers=H).status_code == 404
+    r = admin.post(f"/api/admin/complaints/{cid}/media", data={"label": "maybe"}, files=[("files", jpg())], headers=H)
+    assert r.status_code == 422
+
+
+def test_quantity_supplied_is_saved_edited_and_published(admin):
+    d = new_complaint(admin, quantity_supplied=500).json()
+    cid = d["id"]
+    assert d["quantity_supplied"] == 500
+    assert admin.post(f"/api/admin/complaints/{cid}/publish", headers=H).status_code == 200
+    assert feed_item(admin, cid)["legacy"]["quantity_supplied"] == 500
+    # an edit that does not mention it keeps it
+    r = admin.put(f"/api/admin/complaints/{cid}", json={"plant": "Plant B"}, headers=H)
+    assert r.json()["quantity_supplied"] == 500
+    assert admin.put(f"/api/admin/complaints/{cid}", json={"quantity_supplied": 800}, headers=H).json()["quantity_supplied"] == 800
+    assert admin.put(f"/api/admin/complaints/{cid}", json={"quantity_supplied": None}, headers=H).json()["quantity_supplied"] is None
+    assert admin.put(f"/api/admin/complaints/{cid}", json={"quantity_supplied": -1}, headers=H).status_code == 422
+    assert new_complaint(admin).json()["quantity_supplied"] is None

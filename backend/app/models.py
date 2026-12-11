@@ -230,8 +230,8 @@ class DefectivePart(TimestampMixin, Base):
 class MediaAttachment(TimestampMixin, Base):
     """A photo or video. The file lives in the upload folder; only its path and metadata are stored here.
 
-    part_id is NULL for complaint-level (general) media. label is only set on photographs that were
-    classified 'correct' / 'defective' before this table existed.
+    part_id is NULL for complaint-level (general) media. label is the optional mark on a photo:
+    'correct' (shown as a tick), 'defective' (shown as a cross) or NULL. Videos have no mark.
     """
     __tablename__ = "media_attachments"
     __mapper_args__ = {"confirm_deleted_rows": False}  # rows may already be gone through the database cascade

@@ -26,7 +26,7 @@ export default function Landing() {
       <section className="landing-hero">
         <h1>Every defect, understood on the floor.</h1>
         <p className="landing-sub">
-          Customer complaints shown side by side with the correct part, explained in Tamil,
+          Customer complaints with photos marked correct or defective, explained in Hindi and Tamil,
           on every screen in the plant.
         </p>
         <nav className="choice" aria-label="Choose a dashboard">

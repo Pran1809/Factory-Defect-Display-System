@@ -9,27 +9,35 @@ import PreviewModal from '../components/PreviewModal'
 import { StatusPill, TamilPill, TranslationPill } from '../components/Status'
 import { useToast } from '../components/Toast'
 
-const COMMON_EMPTY = { complaint_type: '', plant: '', material: '', inspection_date: '', customer_requirements: '' }
+const COMMON_EMPTY = { complaint_type: '', plant: '', material: '', inspection_date: '', quantity_supplied: '', customer_requirements: '' }
 const PART_EMPTY = { part_number: '', defect_category: '', description: '', quantity_rejected: '' }
 let keyCounter = 0
 const newKey = () => `p${++keyCounter}`
 const blankPart = () => ({ key: newKey(), id: null, form: { ...PART_EMPTY }, errors: {}, collapsed: false })
 
-const commonOf = (d) => Object.fromEntries(Object.keys(COMMON_EMPTY).map((k) => [k, d?.[k] ?? '']))
-const partFormOf = (p) => Object.fromEntries(Object.keys(PART_EMPTY).map((k) => [k, p?.[k] ?? '']))
+const commonOf = (d) => Object.fromEntries(Object.keys(COMMON_EMPTY).map((k) => [k, String(d?.[k] ?? '')]))
+const partFormOf = (p) => Object.fromEntries(Object.keys(PART_EMPTY).map((k) => [k, String(p?.[k] ?? '')]))
+const commonPayload = (f) => ({
+  complaint_type: f.complaint_type, plant: f.plant.trim(), material: f.material.trim() || null,
+  inspection_date: f.inspection_date || null, customer_requirements: f.customer_requirements.trim() || null,
+  quantity_supplied: f.quantity_supplied === '' ? null : Number(f.quantity_supplied),
+})
+const badCount = (v) => v !== '' && (!Number.isInteger(Number(v)) || Number(v) < 0)
 const partPayload = (f) => ({
   part_number: f.part_number.trim() || null,
   defect_category: f.defect_category.trim() || null,
   description: f.description,
   quantity_rejected: f.quantity_rejected === '' ? null : Number(f.quantity_rejected),
 })
-const sameForm = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+// The server trims text, so spaces at the ends are not a change (otherwise a saved form would stay "unsaved").
+const trimmed = (f) => JSON.stringify(Object.keys(f).map((k) => String(f[k]).trim().replace(/\r\n/g, '\n')))
+const sameForm = (a, b) => trimmed(a) === trimmed(b)
 
 const EVENT_LABELS = {
   created: 'Created', edited: 'Details edited', published: 'Published', unpublished: 'Unpublished',
   auto_unpublished: 'Taken off the display automatically', archived: 'Archived', restored: 'Restored',
   part_added: 'Part added', part_edited: 'Part edited', part_removed: 'Part removed',
-  media_added: 'Photos or videos added', media_removed: 'Photo or video removed',
+  media_added: 'Photos or videos added', media_removed: 'Photo or video removed', media_marked: 'Photo mark changed',
   photos_added: 'Photographs added', photo_replaced: 'Photograph replaced', photo_removed: 'Photograph removed',
   tamil_generated: 'Tamil generated', tamil_edited: 'Tamil edited', tamil_approved: 'Tamil approved',
   tamil_approval_revoked: 'Tamil approval withdrawn',
@@ -129,6 +137,7 @@ export default function ComplaintEditor() {
     const e = {}
     if (!type) e.complaint_type = 'Choose Single-Part or Multiple-Part first.'
     if (!common.plant.trim()) e.plant = 'Plant is required.'
+    if (badCount(common.quantity_supplied)) e.quantity_supplied = 'Enter a whole number.'
     setCErrors(e)
     return !Object.keys(e).length
   }
@@ -138,8 +147,7 @@ export default function ComplaintEditor() {
       if (!list.includes(p.key)) return p
       const errors = {}
       if (!p.form.description.trim()) errors.description = 'Describe the defect.'
-      const q = p.form.quantity_rejected
-      if (q !== '' && (!Number.isInteger(Number(q)) || Number(q) < 0)) errors.quantity_rejected = 'Enter a whole number.'
+      if (badCount(p.form.quantity_rejected)) errors.quantity_rejected = 'Enter a whole number.'
       if (Object.keys(errors).length) ok = false
       return { ...p, errors, collapsed: Object.keys(errors).length ? false : p.collapsed }
     })
@@ -171,11 +179,7 @@ export default function ComplaintEditor() {
     try {
       const d = await api('/api/admin/complaints', {
         method: 'POST',
-        json: {
-          complaint_type: type, plant: common.plant.trim(), material: common.material.trim() || null,
-          inspection_date: common.inspection_date || null, customer_requirements: common.customer_requirements.trim() || null,
-          parts: parts.map((p) => partPayload(p.form)),
-        },
+        json: { ...commonPayload(common), parts: parts.map((p) => partPayload(p.form)) },
       })
       const failures = await flushMedia(d)
       toast(`${d.complaint_code} created.`)
@@ -188,15 +192,12 @@ export default function ComplaintEditor() {
   }
 
   // ---- existing complaint
-  const saveCommon = async (extra = {}) => {
+  const saveCommon = async () => {
     if (!validateCommon()) return null
     try {
       const d = await api(`/api/admin/complaints/${id}`, {
         method: 'PUT',
-        json: {
-          complaint_type: type, plant: common.plant.trim(), material: common.material.trim() || null,
-          inspection_date: common.inspection_date || null, customer_requirements: common.customer_requirements.trim() || null, ...extra,
-        },
+        json: commonPayload(common),
       })
       applyDetail(d)
       return d
@@ -309,7 +310,7 @@ export default function ComplaintEditor() {
 
   const general = detail?.general_media || []
   const legacy = detail?.legacy
-  const hasLegacy = legacy && Object.values(legacy).some((v) => v !== null && v !== '' && v !== undefined)
+  const hasLegacy = legacy && Object.entries(legacy).some(([k, v]) => k !== 'quantity_supplied' && v !== null && v !== '' && v !== undefined)
   const oldPhotos = (detail?.parts || []).reduce((n, p) => n + p.media.length, 0) + general.length
   const shownBlockers = blockers || detail?.publish_blockers || []
   const hstate = detail?.hindi_translation_state || 'none'
@@ -365,6 +366,13 @@ export default function ComplaintEditor() {
                     <span>Inspection date</span>
                     <input type="date" value={common.inspection_date} onChange={setC('inspection_date')} />
                   </label>
+                  <label className={`field ${cErrors.quantity_supplied ? 'has-error' : ''}`}>
+                    <span>Quantity supplied</span>
+                    <small className="muted">Optional. All parts delivered, good and rejected. Used for the rejection rate.</small>
+                    <input type="number" min={0} inputMode="numeric" value={common.quantity_supplied} onChange={setC('quantity_supplied')}
+                      aria-invalid={!!cErrors.quantity_supplied} />
+                    {cErrors.quantity_supplied && <span className="field-error">{cErrors.quantity_supplied}</span>}
+                  </label>
                   <label className="field span-2">
                     <span>Customer requirements</span>
                     <small className="muted">What the customer expects from now on: limits, checks, packing, documentation.</small>
@@ -379,7 +387,7 @@ export default function ComplaintEditor() {
                     <span className="muted small"> Kept from before Plant was added. Not shown for editing.</span>
                     <dl>
                       {[['product_id', 'Product ID'], ['part_name', 'Part name'], ['customer_name', 'Customer'], ['drawing_number', 'Drawing'],
-                        ['machine_number', 'Machine'], ['batch_number', 'Batch'], ['quantity_supplied', 'Quantity supplied']]
+                        ['machine_number', 'Machine'], ['batch_number', 'Batch']]
                         .filter(([k]) => legacy[k] !== null && legacy[k] !== '' && legacy[k] !== undefined)
                         .map(([k, l]) => <div key={k}><dt>{l}</dt><dd>{String(legacy[k])}</dd></div>)}
                     </dl>

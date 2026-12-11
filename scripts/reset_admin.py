@@ -1,8 +1,7 @@
 """Reset the administrator account to the default login.
 
 Usage (run by RESET-ADMIN-PASSWORD.bat with the project's Python):
-  python scripts/reset_admin.py                 -> admin / admin123, no forced change
-  python scripts/reset_admin.py --force-change  -> admin / admin123, must change at next sign-in
+  python scripts/reset_admin.py   -> admin / admin123; a new password must be set at the next sign-in
 
 Only the administrator row is changed. Complaints, photos and translations are not touched.
 Open sessions of that administrator are signed out.
@@ -24,7 +23,6 @@ USERNAME, PASSWORD = "admin", "admin123"
 
 
 def main() -> int:
-    force_change = "--force-change" in sys.argv
     with SessionLocal() as db:
         admin = db.execute(select(Administrator).where(Administrator.username == USERNAME)).scalar_one_or_none()
         action = "reset"
@@ -33,7 +31,7 @@ def main() -> int:
             db.add(admin)
             action = "created"
         admin.password_hash = hash_password(PASSWORD)
-        admin.must_change_password = force_change
+        admin.must_change_password = True  # admin123 is public knowledge: never leave it in use
         admin.is_active = True
         admin.token_version = (admin.token_version or 0) + 1  # signs out existing sessions
         db.commit()
@@ -42,7 +40,7 @@ def main() -> int:
         others = db.execute(select(Administrator.username).where(Administrator.username != USERNAME)).scalars().all()
 
     msg = (f"{datetime.now():%Y-%m-%d %H:%M:%S} administrator '{USERNAME}' {action}; "
-           f"password check {'OK' if ok else 'FAILED'}; forced change at next sign-in: {'yes' if force_change else 'no'}")
+           f"password check {'OK' if ok else 'FAILED'}; forced change at next sign-in: yes")
     print(msg)
     if others:
         print(f"Other administrator accounts (unchanged): {', '.join(others)}")

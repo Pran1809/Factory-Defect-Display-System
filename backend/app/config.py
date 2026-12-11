@@ -40,9 +40,8 @@ class Settings(BaseSettings):
     max_video_mb: int = 150            # largest video (MP4, WEBM)
     max_images_per_part: int = 20      # photos per defective part (and for the complaint's general media)
     max_videos_per_part: int = 5       # videos per defective part (and for the complaint's general media)
-    max_photos_per_category: int = 12  # older setting, no longer used
 
-    # Smart TV: when a video is longer than the slide, the slide waits for it to finish, but never longer than this.
+    # Smart TV: while a worker plays a video, its complaint stays on screen until it stops, but never longer than this.
     tv_video_max_hold_seconds: int = 180
 
     # Runtime

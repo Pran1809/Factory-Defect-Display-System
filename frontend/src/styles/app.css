@@ -24,8 +24,6 @@
 .badge-xl { font-size: 26px; left: 16px; bottom: 16px; padding: 8px 18px 8px 8px; gap: 12px; }
 .badge-auto { padding: 0.3em 0.75em 0.3em 0.3em; gap: 0.45em; }
 
-/* zone header badge sits inline */
-.zone-head .photo-badge { position: static; box-shadow: none; }
 
 /* ---------- buttons, fields, pills ---------- */
 .btn {
@@ -257,37 +255,14 @@
 .history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: var(--t-sm); }
 .history li { display: flex; flex-direction: column; padding-left: 14px; border-left: 2px solid var(--line); }
 
-/* photo zones */
-.zones { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-.photo-zone { border-radius: 14px; padding: 16px; border: 2px solid; min-width: 0; }
-.zone-correct { border-color: rgba(31, 162, 79, 0.45); background: linear-gradient(180deg, #F3FAF5, var(--surface) 120px); }
-.zone-defective { border-color: rgba(221, 50, 38, 0.45); background: linear-gradient(180deg, #FDF4F3, var(--surface) 120px); }
-.zone-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
-.zone-head h3 { margin: 0; font-size: var(--t-md); letter-spacing: 0.03em; font-weight: 700; }
-.zone-correct h3 { color: #136C33; }
-.zone-defective h3 { color: #A2231A; }
-.zone-head p { margin: 2px 0 0; }
-.zone-count { margin-left: auto; font-weight: 650; color: var(--steel); }
 .dropzone {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center;
   min-height: 110px; border: 1.5px dashed #B9BFC7; border-radius: 12px; padding: 16px; cursor: pointer; background: rgba(255,255,255,0.7);
   transition: border-color 150ms, background 150ms;
 }
 .dropzone:hover, .dropzone.is-drag { border-color: var(--ink); background: #fff; }
-.zone-correct .dropzone.is-drag { border-color: var(--pass); }
-.zone-defective .dropzone.is-drag { border-color: var(--reject); }
 .dropzone:focus-within { outline: 2.5px solid var(--focus); outline-offset: 2px; }
-.dropzone.is-busy { cursor: progress; opacity: 0.7; }
-.dropzone.is-disabled { cursor: default; color: var(--steel); font-size: var(--t-sm); }
 .dropzone-main { font-weight: 600; font-size: var(--t-sm); }
-.thumbs { list-style: none; padding: 0; margin: 14px 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px; }
-.thumb { display: flex; flex-direction: column; gap: 6px; }
-.thumb-img { position: relative; aspect-ratio: 4 / 3; border-radius: 10px; overflow: hidden; padding: 0; border: 0; cursor: zoom-in; background: var(--line-soft); }
-.thumb-correct .thumb-img { box-shadow: 0 0 0 3px var(--pass); }
-.thumb-defective .thumb-img { box-shadow: 0 0 0 3px var(--reject); }
-.thumb-img img { width: 100%; height: 100%; object-fit: cover; }
-.thumb-actions { display: flex; justify-content: space-between; }
-.thumb-actions .link-btn { font-size: var(--t-xs); }
 
 /* preview */
 .preview-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
@@ -311,7 +286,7 @@
   .admin-bar { padding: 0 16px; gap: 12px; }
   .admin-nav { display: none; }
   .admin-main { padding: 20px 16px 64px; }
-  .grid-2, .zones, .preview-text, .preview-photos { grid-template-columns: 1fr; }
+  .grid-2, .preview-text, .preview-photos { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
   .preview-text section:last-child { border-left: 0; padding-left: 0; }
   .panel { padding: 18px 16px; }
@@ -375,6 +350,7 @@
 .media-label { position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 999px; color: #fff; font-size: 11px; font-weight: 700; }
 .media-label.is-correct { background: var(--pass); }
 .media-label.is-defective { background: var(--reject); }
+.media-mark { width: 100%; min-width: 0; padding: 4px 6px; font-size: var(--t-xs); }
 .media-meta { display: flex; flex-direction: column; min-width: 0; }
 .media-name { font-size: var(--t-xs); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-tile.is-queued .media-thumb { cursor: default; opacity: .85; }
