@@ -14,6 +14,9 @@ DEFECT DISPLAY - HOW TO START IT
 
 3. To stop the server: double-click STOP-APPLICATION.bat
 
+4. Forgot the admin password? Double-click RESET-ADMIN-PASSWORD.bat, sign in with
+   admin / admin123 and choose a new password when asked.
+
 IF WINDOWS BLOCKS THE .BAT FILE (Smart App Control / SmartScreen)
 -----------------------------------------------------------------
 Use the PowerShell alternative (does not change any security setting):

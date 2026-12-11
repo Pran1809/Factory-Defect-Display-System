@@ -17,6 +17,17 @@ const kindOf = (file) => {
 }
 let counter = 0
 
+/** The mark drawn on a photo by the display: correct, defective or none. The file itself is never changed. */
+function MarkSelect({ value, name, onChange, disabled }) {
+  return (
+    <select className="media-mark" value={value || ''} aria-label={`Mark for ${name}`} disabled={disabled} onChange={(e) => onChange(e.target.value || null)}>
+      <option value="">No mark</option>
+      <option value="correct">✓ Correct part</option>
+      <option value="defective">✕ Defective part</option>
+    </select>
+  )
+}
+
 /**
  * Photos and videos of one defective part (or of the complaint in general).
  * Files can be chosen before the complaint exists: they are kept with a preview and sent when it is saved (flush).
@@ -37,6 +48,7 @@ const MediaManager = forwardRef(function MediaManager(
   const [removing, setRemoving] = useState(null)
   const [removeBusy, setRemoveBusy] = useState(false)
   const [removeError, setRemoveError] = useState('')
+  const [marking, setMarking] = useState(null)
   const inputRef = useRef(null)
   const propsRef = useRef({})
   propsRef.current = { onDetail }
@@ -62,6 +74,7 @@ const MediaManager = forwardRef(function MediaManager(
       patch(next.id, { status: 'uploading', progress: 0, error: '' })
       const form = new FormData()
       if (pid != null) form.append('part_id', String(pid))
+      if (next.label) form.append('label', next.label)
       form.append('files', next.file)
       try {
         const detail = await upload(`/api/admin/complaints/${cid}/media`, form, {
@@ -114,7 +127,7 @@ const MediaManager = forwardRef(function MediaManager(
       const max = kind === 'video' ? lim.max_videos_per_part : lim.max_images_per_part
       if (counts[kind] + 1 > max) { problems.push(`"${file.name}" was not added: at most ${max} ${kind === 'video' ? 'videos' : 'photos'} here.`); continue }
       counts[kind] += 1
-      accepted.push({ id: `q${++counter}`, file, kind, preview: URL.createObjectURL(file), status: 'waiting', progress: 0, error: '' })
+      accepted.push({ id: `q${++counter}`, file, kind, preview: URL.createObjectURL(file), label: null, status: 'waiting', progress: 0, error: '' })
     }
     setNotices(problems)
     if (accepted.length) {
@@ -139,6 +152,12 @@ const MediaManager = forwardRef(function MediaManager(
     } catch (e) { setRemoveError(e.message) } finally { setRemoveBusy(false) }
   }
 
+  const setMark = async (m, label) => {
+    setMarking(m.id)
+    try { onDetail(await api(`/api/admin/media/${m.id}`, { method: 'PUT', json: { label } })) }
+    catch (e) { setNotices([`The mark on "${m.original_filename}" was not changed. ${e.message}`]) } finally { setMarking(null) }
+  }
+
   const photos = items.filter((m) => m.media_type === 'image').length
   const videos = items.length - photos
 
@@ -158,6 +177,7 @@ const MediaManager = forwardRef(function MediaManager(
           {ready ? 'Each file uploads as soon as you add it.' : 'They are uploaded when you save.'}
           {' '}JPG, PNG, WEBP up to {lim.max_image_mb} MB. MP4, WEBM up to {lim.max_video_mb} MB.
           Up to {lim.max_images_per_part} photos and {lim.max_videos_per_part} videos.
+          Mark a photo as correct or defective to show ✓ or ✕ on it.
         </span>
       </label>
       {notices.length > 0 && (
@@ -182,6 +202,7 @@ const MediaManager = forwardRef(function MediaManager(
                 <span className="media-name">{m.original_filename}</span>
                 <span className="muted small">{m.media_type === 'video' ? 'Video' : 'Photo'}, {fmtSize(m.size_bytes)}</span>
               </div>
+              {m.media_type === 'image' && <MarkSelect value={m.label} name={m.original_filename} disabled={marking === m.id} onChange={(v) => setMark(m, v)} />}
               <button className="link-btn danger small" onClick={() => { setRemoveError(''); setRemoving(m) }}>Remove</button>
             </li>
           ))}
@@ -190,11 +211,13 @@ const MediaManager = forwardRef(function MediaManager(
               <div className="media-thumb">
                 {q.kind === 'image' ? <img src={q.preview} alt="" /> : <video src={q.preview} preload="metadata" muted playsInline />}
                 {q.kind === 'video' && <span className="media-play" aria-hidden="true">▶</span>}
+                {q.label && <span className={`media-label is-${q.label}`}>{q.label === 'correct' ? '✓ Correct' : '✕ Defective'}</span>}
               </div>
               <div className="media-meta" title={q.file.name}>
                 <span className="media-name">{q.file.name}</span>
                 <span className="muted small">{q.kind === 'video' ? 'Video' : 'Photo'}, {fmtSize(q.file.size)}</span>
               </div>
+              {q.kind === 'image' && q.status !== 'uploading' && <MarkSelect value={q.label} name={q.file.name} onChange={(v) => patch(q.id, { label: v })} />}
               {q.status === 'uploading' && (
                 <div className="media-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(q.progress * 100)}>
                   <span style={{ width: `${Math.round(q.progress * 100)}%` }} />
