@@ -32,6 +32,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Copy local photos/videos into the Supabase bucket (dry run by default).")
     ap.add_argument("--apply", action="store_true", help="really upload and mark records (default: dry run)")
     ap.add_argument("--limit", type=int, default=None, help="only the first N files")
+    ap.add_argument("--stop-on-problem", action="store_true", help="stop at the first file that fails any check")
     ap.add_argument("--no-bucket-check", action="store_true", help="dry run without contacting Supabase")
     args = ap.parse_args()
 
@@ -68,8 +69,11 @@ def main() -> int:
         print(f"  {r['table']:5} #{r['id']:<6} complaint {r['complaint_id']:<4} {part:9} {str(r.get('label') or ''):9} "
               f"{r['path']:52} {LABELS.get(r['status'], r['status'])}")
 
-    rep = migrate(SessionLocal, apply=args.apply, limit=args.limit, log_path=log, check_bucket=check, progress=show)
+    rep = migrate(SessionLocal, apply=args.apply, limit=args.limit, log_path=log, check_bucket=check, progress=show,
+                  stop_on_problem=args.stop_on_problem)
     print()
+    if rep.stopped:
+        print("STOPPED at the first problem (--stop-on-problem). Files after it were not processed.")
     print("Summary: " + (", ".join(f"{k}: {v}" for k, v in sorted(rep.counts().items())) or "nothing to migrate"))
     orphans = orphan_files(SessionLocal)
     if orphans:
