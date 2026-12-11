@@ -1,6 +1,7 @@
 """FastAPI application entry point. Run: uvicorn app.main:app --host 0.0.0.0 --port 8000"""
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -23,7 +24,13 @@ log = logging.getLogger("app")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
-    settings.upload_path.mkdir(parents=True, exist_ok=True)
+    if settings.storage_mode == "local":
+        if os.environ.get("VERCEL"):
+            log.error("Photos and videos are set to be stored on local disk, which is NOT kept on Vercel. "
+                      "Set SUPABASE_URL and SUPABASE_SECRET_KEY in the Vercel project's environment variables.")
+        settings.upload_path.mkdir(parents=True, exist_ok=True)
+    log.info("photos and videos are stored in: %s", "Supabase bucket '%s'" % settings.supabase_bucket
+             if settings.storage_mode == "supabase" else settings.upload_path)
     if settings.auto_migrate:
         run_migrations()
     ensure_initial_admin()

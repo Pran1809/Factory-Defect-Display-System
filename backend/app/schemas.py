@@ -124,3 +124,17 @@ class HindiIn(BaseModel):
 
 class ApproveHindiIn(BaseModel):
     hindi_text: str | None = Field(None, max_length=40000)
+
+
+class DirectUploadIn(BaseModel):
+    """Ask for a one-time link to upload ONE file straight to storage (photo or video of one part, one category)."""
+    part_id: int
+    label: Literal["correct", "defective"]
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0)
+    content_type: str = Field(min_length=1, max_length=60)
+
+
+class DirectUploadDoneIn(BaseModel):
+    """The ticket returned with the upload link, sent back once the browser finished uploading."""
+    ticket: str = Field(min_length=10, max_length=4000)

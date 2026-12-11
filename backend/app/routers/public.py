@@ -4,7 +4,6 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -50,17 +49,14 @@ def photo_file(photo_id: int, request: Request, db: Session = Depends(get_db)):
     is_public = p.complaint.status_code == PUBLISHED
     if not is_public and not admin_from_request(request, db):
         raise HTTPException(404)  # unpublished photos are not visible publicly
-    path = storage.file_path(p.stored_filename)
-    if not path.exists():
-        raise HTTPException(404)
-    cache = "public, max-age=86400" if is_public else "private, max-age=300"
-    return FileResponse(path, media_type=p.mime_type, headers={"Cache-Control": cache})
+    return storage.serve(p.stored_filename, p.storage_backend, p.mime_type, is_public)
 
 
 @router.get("/api/media/{media_id}/file")
 def media_file(media_id: int, request: Request, db: Session = Depends(get_db)):
-    """Public only while the complaint is published; otherwise administrators only. Supports Range requests
-    so videos can start playing and be skipped through."""
+    """Public only while the complaint is published; otherwise administrators only. A local file is sent with
+    Range support (videos can be skipped through); a Supabase file is a redirect to a short-lived signed link,
+    which supports Range requests too."""
     m = db.execute(select(MediaAttachment).where(MediaAttachment.id == media_id)
                    .options(selectinload(MediaAttachment.complaint))).scalar_one_or_none()
     if not m:
@@ -68,13 +64,7 @@ def media_file(media_id: int, request: Request, db: Session = Depends(get_db)):
     is_public = m.complaint.status_code == PUBLISHED
     if not is_public and not admin_from_request(request, db):
         raise HTTPException(404)
-    path = storage.file_path(m.stored_filename)
-    if not path.exists():
-        raise HTTPException(404)
-    cache = "public, max-age=86400" if is_public else "private, max-age=300"
-    return FileResponse(path, media_type=m.mime_type,
-                        headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff",
-                                 "Content-Disposition": "inline"})
+    return storage.serve(m.stored_filename, m.storage_backend, m.mime_type, is_public)
 
 
 @router.websocket("/ws/display")

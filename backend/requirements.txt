@@ -12,3 +12,7 @@ pydantic>=2.7
 pydantic-settings>=2.3
 anthropic>=0.40
 Pillow>=10.3
+
+# Supabase Storage (photos and videos in a private bucket) - official client
+supabase>=2.10,<3
+httpx>=0.27
