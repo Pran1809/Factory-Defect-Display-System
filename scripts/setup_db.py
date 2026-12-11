@@ -1,14 +1,20 @@
-"""Database helper used by RUN-APPLICATION.ps1. Never prints passwords.
+"""Database helper used by RUN-APPLICATION.ps1. Never prints passwords or connection strings.
+
+Works with MySQL (local) and PostgreSQL (for example Supabase). DATABASE_URL is read from the environment if set,
+otherwise from backend/.env - the same rule the application uses.
 
 Commands:
-  check                  Test DATABASE_URL from backend/.env. Exit 0 = OK.
-  create HOST PORT USER  Create databases + app user with the MySQL admin password taken from the
+  engine                 Print which database DATABASE_URL uses ("mysql" or "postgresql"). Does not connect.
+  check                  Test DATABASE_URL READ-ONLY and report the schema version. Exit 0 = connection OK.
+                         PostgreSQL uses the application's own connection code (SSL certificate verification).
+  create HOST PORT USER  MySQL only: create databases + app user with the MySQL admin password taken from the
                          DD_MYSQL_ROOT_PASSWORD environment variable, then write backend/.env.
-                         Existing databases and tables are never dropped.
+                         Existing databases and tables are never dropped. REFUSED when DATABASE_URL is PostgreSQL,
+                         so a PostgreSQL DATABASE_URL is never rewritten.
   set-anthropic-key      Store the key from DD_ANTHROPIC_KEY in backend/.env (other lines kept).
-  info                   Print table names and row counts of the app database.
+  info                   Print table names and row counts of the app database (read-only).
 
-Exit codes: 0 ok, 2 cannot connect, 3 access denied (wrong password), 4 other error.
+Exit codes: 0 ok, 2 cannot connect, 3 access denied (wrong password), 4 other error, 5 SSL / certificate problem.
 """
 import json
 import os
@@ -36,11 +42,87 @@ def out(**data):
 def read_env() -> dict:
     values = {}
     if ENV.exists():
-        for line in ENV.read_text(encoding="utf-8").splitlines():
+        for line in ENV.read_text(encoding="utf-8-sig").splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.split("=", 1)
                 values[k.strip()] = v.strip()
     return values
+
+
+def database_url() -> str:
+    """DATABASE_URL as the application sees it: an environment variable wins over backend/.env."""
+    return (os.environ.get("DATABASE_URL") or read_env().get("DATABASE_URL", "")).strip().strip('"').strip("'")
+
+
+def engine_of(url: str) -> str:
+    scheme = url.split("://", 1)[0].split("+", 1)[0].lower() if "://" in url else ""
+    return {"postgres": "postgresql", "postgresql": "postgresql", "mysql": "mysql"}.get(scheme, "unknown")
+
+
+def _app():
+    """The application's own database code (same driver, SSL verification and safe error messages)."""
+    if str(BACKEND) not in sys.path:
+        sys.path.insert(0, str(BACKEND))
+    from app.db import make_engine
+    from app.services import db_copy
+    return make_engine, db_copy
+
+
+def code_head() -> str | None:
+    try:
+        _, db_copy = _app()
+        return db_copy.code_head()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def cmd_engine() -> int:
+    url = database_url()
+    eng = engine_of(url)
+    out(ok=eng != "unknown", engine=eng, configured=bool(url) and "CHANGE_ME" not in url)
+    return 0 if eng != "unknown" else 4
+
+
+def _pg_check(url: str, with_counts: bool = False) -> int:
+    """PostgreSQL: connect with the app's settings in a READ ONLY transaction. Never writes."""
+    from sqlalchemy import text
+    make_engine, db_copy = _app()
+    from app.db import DatabaseSSLError
+    from app.config import get_settings
+    s = get_settings()
+    try:
+        eng = make_engine(url, serverless=True, hide_parameters=True)
+    except DatabaseSSLError as e:
+        out(ok=False, engine="postgresql", reason=str(e))
+        return 5
+    except Exception as e:  # noqa: BLE001
+        out(ok=False, engine="postgresql", reason=db_copy.safe_error(e))
+        return 4
+    try:
+        with eng.connect() as c:
+            c.exec_driver_sql("START TRANSACTION READ ONLY")
+            version = c.execute(text("SHOW server_version")).scalar()
+            tables = [r[0] for r in c.execute(text(
+                "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY 1"))]
+            schema = c.execute(text("SELECT version_num FROM alembic_version")).scalar() if "alembic_version" in tables else None
+            counts = {t: c.execute(text(f'SELECT count(*) FROM "{t}"')).scalar() for t in tables} if with_counts else None
+            c.exec_driver_sql("ROLLBACK")
+    except Exception as e:  # noqa: BLE001
+        msg = db_copy.safe_error(e)
+        code = 3 if "28P01" in msg or "28000" in msg else 5 if "certificate" in msg or "encrypted connection" in msg \
+            else 2 if "connect" in msg.lower() or "reached" in msg else 4
+        out(ok=False, engine="postgresql", reason=msg)
+        return code
+    finally:
+        eng.dispose()
+    if with_counts:
+        out(ok=True, engine="postgresql", tables=counts)
+    else:
+        head = code_head()
+        out(ok=True, engine="postgresql", server_version=version, tables=len(tables), schema_version=schema,
+            code_version=head, schema_current=schema is not None and schema == head,
+            ssl=s.database_ssl, certificate_verified=s.database_ssl == "verify" or bool(s.database_ssl_root_cert))
+    return 0
 
 
 def write_env(updates: dict) -> None:
@@ -79,10 +161,12 @@ def classify(e: Exception) -> int:
 
 
 def cmd_check() -> int:
-    url = read_env().get("DATABASE_URL", "")
+    url = database_url()
     if not url or "CHANGE_ME" in url:
         out(ok=False, reason="DATABASE_URL not configured")
         return 2
+    if engine_of(url) == "postgresql":
+        return _pg_check(url)
     p = parse_url(url)
     try:
         conn = pymysql.connect(host=p["host"], port=p["port"], user=p["user"], password=p["password"],
@@ -92,8 +176,15 @@ def cmd_check() -> int:
             version = cur.fetchone()[0]
             cur.execute("SHOW TABLES")
             tables = [r[0] for r in cur.fetchall()]
+            schema = None
+            if "alembic_version" in tables:
+                cur.execute("SELECT version_num FROM alembic_version")
+                row = cur.fetchone()
+                schema = row[0] if row else None
         conn.close()
-        out(ok=True, mysql_version=version, database=p["database"], tables=len(tables))
+        head = code_head()
+        out(ok=True, engine="mysql", mysql_version=version, database=p["database"], tables=len(tables),
+            schema_version=schema, code_version=head, schema_current=schema is not None and schema == head)
         return 0
     except Exception as e:  # noqa: BLE001
         out(ok=False, reason=f"{type(e).__name__}: {e.args[1] if len(getattr(e, 'args', ())) > 1 else e}")
@@ -101,6 +192,10 @@ def cmd_check() -> int:
 
 
 def cmd_create(host: str, port: int, admin_user: str) -> int:
+    if engine_of(database_url()) == "postgresql":
+        out(ok=False, reason="DATABASE_URL uses PostgreSQL. 'create' only sets up a local MySQL database and would "
+                             "replace DATABASE_URL, so it was refused. Nothing was changed.")
+        return 4
     admin_password = os.environ.get("DD_MYSQL_ROOT_PASSWORD", "")
     try:
         conn = pymysql.connect(host=host, port=port, user=admin_user, password=admin_password,
@@ -161,7 +256,10 @@ def cmd_set_anthropic_key() -> int:
 
 
 def cmd_info() -> int:
-    p = parse_url(read_env().get("DATABASE_URL", ""))
+    url = database_url()
+    if engine_of(url) == "postgresql":
+        return _pg_check(url, with_counts=True)
+    p = parse_url(url)
     try:
         conn = pymysql.connect(host=p["host"], port=p["port"], user=p["user"], password=p["password"],
                                database=p["database"], connect_timeout=8)
@@ -182,6 +280,8 @@ def cmd_info() -> int:
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
+        if cmd == "engine":
+            sys.exit(cmd_engine())
         if cmd == "check":
             sys.exit(cmd_check())
         if cmd == "create":

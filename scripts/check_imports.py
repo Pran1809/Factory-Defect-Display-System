@@ -11,7 +11,7 @@ from importlib import metadata
 # (import name, pip distribution name)
 PACKAGES = [
     ("fastapi", "fastapi"), ("starlette", "starlette"), ("uvicorn", "uvicorn"), ("sqlalchemy", "SQLAlchemy"),
-    ("alembic", "alembic"), ("pymysql", "PyMySQL"), ("cryptography", "cryptography"), ("bcrypt", "bcrypt"),
+    ("alembic", "alembic"), ("pymysql", "PyMySQL"), ("pg8000", "pg8000"), ("cryptography", "cryptography"), ("bcrypt", "bcrypt"),
     ("jwt", "PyJWT"), ("multipart", "python-multipart"), ("pydantic", "pydantic"),
     ("pydantic_settings", "pydantic-settings"), ("anthropic", "anthropic"), ("PIL", "Pillow"),
     ("websockets", "websockets"), ("pytest", "pytest"), ("httpx", "httpx"),
