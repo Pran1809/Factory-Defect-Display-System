@@ -4,6 +4,7 @@
   "installCommand": "cd frontend && npm ci",
   "buildCommand": "cd frontend && npm run build",
   "outputDirectory": "frontend/dist",
+  "regions": ["hnd1"],
   "functions": {
     "api/index.py": { "maxDuration": 60, "includeFiles": "backend/**" }
   },

@@ -1,11 +1,23 @@
 """Application settings, loaded from environment variables or backend/.env."""
+import os
 import secrets
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+MIN_SECRET_KEY_LENGTH = 32
+
+
+class ConfigurationError(RuntimeError):
+    """A required server setting is missing or invalid. The message never contains a secret value."""
+
+
+def on_vercel() -> bool:
+    """True inside a Vercel function (Vercel sets VERCEL=1 there; it is not set on this PC)."""
+    return bool(os.environ.get("VERCEL"))
 
 
 class Settings(BaseSettings):
@@ -26,9 +38,9 @@ class Settings(BaseSettings):
     database_ssl_root_cert: str | None = None
 
     # Security
-    secret_key: str | None = None  # signs session tokens; auto-generated into data/ if empty
+    secret_key: str | None = None  # signs session tokens; auto-generated into data/ if empty (REQUIRED on Vercel)
     session_hours: int = 12
-    cookie_secure: bool = False  # set true when served over HTTPS
+    cookie_secure: bool = False  # set true when served over HTTPS (always true on Vercel)
     cors_origins: str = ""  # comma separated list, only needed if the frontend runs on another origin
 
     # First administrator (created once, only when no administrator exists)
@@ -68,9 +80,36 @@ class Settings(BaseSettings):
     tv_video_max_hold_seconds: int = 180
 
     # Runtime
+    # Longest time one request may run on the host. Must match "maxDuration" in vercel.json. On Vercel the Anthropic
+    # timeout and retries are reduced automatically so a translation always finishes (or fails cleanly) inside it.
+    function_max_seconds: int = 60
     auto_migrate: bool = True
     frontend_dist: str = "../frontend/dist"
     log_level: str = "INFO"
+
+    @model_validator(mode="after")
+    def _vercel_rules(self):
+        # Vercel always serves over HTTPS: the sign-in cookie must never be sent over plain HTTP there.
+        if on_vercel():
+            self.cookie_secure = True
+        return self
+
+    def ai_limits(self) -> tuple[float, int]:
+        """(timeout seconds per attempt, retries) for the Anthropic client.
+
+        Locally: ANTHROPIC_TIMEOUT_SECONDS / ANTHROPIC_MAX_RETRIES unchanged. On Vercel: at most 1 retry, and the
+        worst case (every attempt waiting the full timeout plus the client's back-off pauses) stays inside
+        FUNCTION_MAX_SECONDS minus a safety margin for the database work around the call."""
+        timeout, retries = float(self.anthropic_timeout_seconds), max(0, int(self.anthropic_max_retries))
+        if not on_vercel():
+            return timeout, retries
+        budget = max(10.0, self.function_max_seconds - 10.0)   # margin: load/save the complaint, cold start
+        backoff = 4.0                                           # longest pause the client takes before a retry
+        retries = min(retries, 1)
+        per_try = (budget - backoff * retries) / (retries + 1)
+        if retries and per_try < 15:                            # too short to be useful: one longer attempt instead
+            retries, per_try = 0, budget
+        return min(timeout, per_try), retries
 
     def path(self, value: str) -> Path:
         p = Path(value)
@@ -99,20 +138,29 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     def resolved_secret_key(self) -> str:
-        """Use SECRET_KEY if set, otherwise a random key persisted in backend/data/secret_key."""
-        if self.secret_key and len(self.secret_key) >= 32:
-            return self.secret_key
+        """Use SECRET_KEY if set, otherwise (on this PC only) a random key persisted in backend/data/secret_key."""
+        key = (self.secret_key or "").strip()
+        if len(key) >= MIN_SECRET_KEY_LENGTH:
+            return key
+        if on_vercel():
+            # Checked before anything touches the disk: Vercel's disk is read-only and a key that differed per
+            # instance would sign people out at random.
+            problem = "is not set" if not key else f"is too short ({len(key)} characters)"
+            raise ConfigurationError(
+                f"SECRET_KEY {problem}. In the Vercel project add SECRET_KEY under Settings -> Environment Variables "
+                f"(at least {MIN_SECRET_KEY_LENGTH} random characters), then redeploy.")
         key_file = BACKEND_DIR / "data" / "secret_key"
-        key_file.parent.mkdir(parents=True, exist_ok=True)
-        if key_file.exists():
-            return key_file.read_text().strip()
-        key = secrets.token_urlsafe(48)
         try:
-            key_file.write_text(key)
-        except OSError as e:  # read-only hosting such as Vercel: a key that changes per instance would log people out
-            raise RuntimeError("SECRET_KEY is not set and backend/data is read-only here. "
-                               "Set SECRET_KEY (at least 32 random characters) in the host's environment variables.") from e
-        return key
+            key_file.parent.mkdir(parents=True, exist_ok=True)
+            if key_file.exists():
+                return key_file.read_text().strip()
+            new_key = secrets.token_urlsafe(48)
+            key_file.write_text(new_key)
+            return new_key
+        except OSError as e:  # any other read-only host: a key that changes per instance would log people out
+            raise ConfigurationError(
+                f"SECRET_KEY is not set and {key_file.parent} cannot be written here. Set SECRET_KEY "
+                f"(at least {MIN_SECRET_KEY_LENGTH} random characters) in the host's environment variables.") from e
 
 
 @lru_cache

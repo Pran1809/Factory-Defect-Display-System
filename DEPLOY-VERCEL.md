@@ -15,8 +15,11 @@ On Vercel:
 | Uploads larger than ~4.5 MB | sent to the server | the browser uploads straight to the bucket with a one-time link from the server; the server then checks the file |
 | Viewing files | `/api/media/<id>/file` sends the file | the same address redirects to a signed link that expires (default 1 hour) |
 | Live TV updates | WebSocket | not available on Vercel functions; the TV checks for changes every 15 seconds instead |
-| Login sessions key | auto-generated in `backend/data` | **must** be set as `SECRET_KEY` |
-| Database connections | pooled | one per request (Vercel functions are short-lived) |
+| Login sessions key | auto-generated in `backend/data` | **must** be set as `SECRET_KEY` (32+ characters); without it sign-in answers *503 server_misconfigured* with the reason |
+| Sign-in cookie | HTTPS-only if `COOKIE_SECURE=true` | always HTTPS-only (set automatically) |
+| Database connections | pooled | one per request (Vercel functions are short-lived): use the Transaction pooler, port `6543` |
+| Where the backend runs | this PC | Tokyo (`hnd1`, set in `vercel.json`), next to the Supabase project in `ap-northeast-1` |
+| Hindi / Tamil generation | Anthropic timeout and retries as set | at most 1 retry, and the whole call kept inside the 60-second limit (about 23 s per attempt) |
 
 ## 1. Supabase
 
@@ -39,33 +42,75 @@ TiDB Cloud or DigitalOcean) and import your data:
 ## 3. Vercel project
 
 1. **Add New → Project →** import the GitHub repository. Keep the root directory as the repository root; `vercel.json` has the build settings.
-2. **Settings → Environment Variables** (Production):
+2. **Region.** `vercel.json` sets `"regions": ["hnd1"]` (Tokyo) so the backend runs next to the Supabase project
+   (`ap-northeast-1`). Every request opens a new encrypted database connection, so a far-away region would add
+   roughly a second to each request and slow down the check of large uploads. If the Supabase project is ever moved,
+   change `regions` to the Vercel region closest to it. After the first deploy, check **Project → Settings →
+   Functions → Function Region** shows Tokyo.
+3. **Settings → Environment Variables**: add the variables below. Tick **Production** (and **Preview** if you test on
+   preview deployments, ideally with a separate test database and bucket).
+
+### Required
+
+| Variable | Value | Sensitive |
+|---|---|---|
+| `DATABASE_URL` | Supabase **Transaction pooler**: `postgresql://postgres.PROJECT-REF:PASSWORD@aws-N-REGION.pooler.supabase.com:6543/postgres` (copy it from Supabase → **Connect**; the same address as this PC's with port `6543`). Hosted MySQL instead: `mysql+pymysql://USER:PASSWORD@HOST:PORT/DATABASE?charset=utf8mb4` | yes |
+| `DATABASE_SSL` | `verify` (checks the database server's certificate and name) | no |
+| `DATABASE_SSL_ROOT_CERT` | `certs/supabase-ca.crt`: the CA certificate from Supabase (Project Settings → Database → SSL Configuration), committed as `backend/certs/supabase-ca.crt` (public, not a secret) | no |
+| `SECRET_KEY` | 32+ random characters, made once: `py -c "import secrets; print(secrets.token_urlsafe(48))"`. Changing it signs everyone out | yes |
+| `SUPABASE_URL` | `https://PROJECT-REF.supabase.co` | no |
+| `SUPABASE_SECRET_KEY` | the **secret** key (`sb_secret_...` or the older `service_role`), never the publishable / anon key | yes |
+| `SUPABASE_BUCKET` | `defect-media` | no |
+| `MEDIA_STORAGE` | `supabase` | no |
+| `AUTO_MIGRATE` | `false` (run migrations from this PC, see section 4) | no |
+| `MAX_VIDEO_MB` | `50` on the Supabase Free plan (the code default is 150) | no |
+
+### Hindi and Tamil translation (Anthropic)
+
+| Variable | Value | Sensitive |
+|---|---|---|
+| `AI_TRANSLATION_ENABLED` | `true` (or `false` to switch AI off; manual Hindi / Tamil keeps working) | no |
+| `ANTHROPIC_API_KEY` | your Anthropic key. Only the server uses it; it never reaches the browser | yes |
+| `ANTHROPIC_MODEL` | optional, default `claude-sonnet-5-5` | no |
+| `ANTHROPIC_TIMEOUT_SECONDS`, `ANTHROPIC_MAX_RETRIES` | optional. On Vercel they are capped automatically: at most 1 retry, and every attempt plus the pause before the retry fits inside `FUNCTION_MAX_SECONDS` minus 10 s (with the defaults: 2 attempts of about 23 s). If Anthropic is slower than that, the editor shows "Anthropic took too long to respond. Please retry." | no |
+| `FUNCTION_MAX_SECONDS` | optional, default `60`. Only change it together with `maxDuration` in `vercel.json` | no |
+
+### Optional
 
 | Variable | Value |
 |---|---|
-| `DATABASE_URL` | Supabase: `postgresql://postgres.PROJECT-REF:PASSWORD@aws-0-REGION.pooler.supabase.com:6543/postgres` (Transaction pooler) — or MySQL: `mysql+pymysql://USER:PASSWORD@HOST:PORT/DATABASE?charset=utf8mb4` |
-| `DATABASE_SSL` | Supabase: `verify` (checks the database server's certificate) |
-| `DATABASE_SSL_ROOT_CERT` | Supabase: `certs/supabase-ca.crt` — the CA certificate downloaded from your Supabase dashboard (Project Settings → Database → SSL Configuration), committed as `backend/certs/supabase-ca.crt` (public, not a secret) |
-| `SECRET_KEY` | at least 32 random characters (`py -c "import secrets; print(secrets.token_urlsafe(48))"`) |
-| `COOKIE_SECURE` | `true` |
-| `SUPABASE_URL` | `https://YOUR-PROJECT-REF.supabase.co` |
-| `SUPABASE_SECRET_KEY` | the secret key |
-| `SUPABASE_BUCKET` | `defect-media` |
-| `MEDIA_STORAGE` | `supabase` |
-| `ANTHROPIC_API_KEY` | your Anthropic key |
-| `AUTO_MIGRATE` | `false` (run migrations from your PC, see below) |
-| `MAX_VIDEO_MB` | `50` on the Supabase Free plan |
+| `SESSION_HOURS` | sign-in lasts this long (default 12) |
+| `SUPABASE_SIGNED_URL_SECONDS` | life of a photo / video link (default 3600) |
+| `MAX_UPLOAD_MB`, `MAX_IMAGES_PER_PART`, `MAX_VIDEOS_PER_PART` | upload limits |
+| `LOG_LEVEL` | `INFO` |
 
-Never create these as `VITE_...` variables: those are copied into the browser code.
+Not needed on Vercel: `COOKIE_SECURE` (always on there), `TARGET_DATABASE_URL` / `SOURCE_DATABASE_URL` (copy tool
+only), `TEST_DATABASE_URL`, `INITIAL_ADMIN_PASSWORD` (the administrator already exists in the copied database),
+`ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`.
 
-3. Deploy, then open `https://<project>.vercel.app/api/health`. It should show `{"status":"ok"}`.
+### Keeping the secrets safe
+
+- Enter values only in the Vercel dashboard (or `vercel env add`). Never put them in `vercel.json`, the code,
+  GitHub, a chat or a screenshot; `backend/.env` stays on this PC (`.gitignore` and `.vercelignore` exclude it).
+- Mark `DATABASE_URL`, `SECRET_KEY`, `SUPABASE_SECRET_KEY` and `ANTHROPIC_API_KEY` as **Sensitive**: Vercel then
+  never shows them again, not even to you.
+- **Never** name any of them `VITE_...` or `NEXT_PUBLIC_...`: those are copied into the browser code.
+- Use a new `SECRET_KEY` for Vercel rather than copying `backend/data/secret_key` from this PC.
+- After changing a variable, **redeploy**: running functions keep the old values.
+- If a value is ever exposed: rotate it at its source (Supabase database password, Supabase secret key, Anthropic
+  console), update it in Vercel, redeploy.
+
+4. Deploy, then open `https://<project>.vercel.app/api/health`. It should show `{"status":"ok"}`. Then sign in
+   (a `503 server_misconfigured` answer names the missing setting), open a complaint, upload one photo and one
+   20–50 MB video, and generate one Hindi and one Tamil explanation.
 
 ## 4. Database migrations
 
-With `AUTO_MIGRATE=false`, run migrations from this PC against the hosted database whenever a new version adds one:
+With `AUTO_MIGRATE=false`, run migrations from this PC against the hosted database whenever a new version adds one.
+Use the **Session pooler** (port `5432`) for this, not `6543`:
 
 ```powershell
-cd backend; $env:DATABASE_SSL = "verify"; $env:DATABASE_SSL_ROOT_CERT = "certs/supabase-ca.crt"; $env:DATABASE_URL = "postgresql://postgres.PROJECT-REF:PASSWORD@aws-0-REGION.pooler.supabase.com:5432/postgres"; .\.venv\Scripts\python.exe -m alembic upgrade head
+cd backend; $env:DATABASE_SSL = "verify"; $env:DATABASE_SSL_ROOT_CERT = "certs/supabase-ca.crt"; $env:DATABASE_URL = "postgresql://postgres.PROJECT-REF:PASSWORD@aws-N-REGION.pooler.supabase.com:5432/postgres"; .\.venv\Scripts\python.exe -m alembic upgrade head
 ```
 
 ## 5. Move the existing local files
@@ -74,5 +119,7 @@ Run `scripts/migrate_media_to_supabase.py` from the PC that has `backend/uploads
 
 ## Notes
 
-- Requests have 60 seconds (`maxDuration` in `vercel.json`). Checking a large video uploaded straight to the bucket happens within that time.
+- Requests have 60 seconds (`maxDuration` in `vercel.json`, matched by `FUNCTION_MAX_SECONDS`). Checking a large video uploaded straight to the bucket, and generating a Hindi or Tamil explanation, happen within that time.
+- The first request after a quiet period starts a new function ("cold start") and takes several seconds longer.
+- The failed sign-in limit (8 tries per 15 minutes) is counted per running function instance, so it is weaker on Vercel than on this PC.
 - If someone closes the browser after a direct upload but before it is confirmed, the object stays in the bucket with no record. It does no harm and can be deleted in the Supabase dashboard.

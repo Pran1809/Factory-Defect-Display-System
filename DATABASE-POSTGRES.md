@@ -118,9 +118,29 @@ refuse hosted (Supabase) addresses, and force local media storage.
 
 Set `DATABASE_URL` in the Vercel project to the Supabase pooler address, plus `DATABASE_SSL=verify` and
 `DATABASE_SSL_ROOT_CERT=certs/supabase-ca.crt` (the certificate file must be in the deployed code, so commit
-`backend/certs/supabase-ca.crt`; it is not secret). Vercel functions open one connection per request. Supabase's **Transaction pooler** (port `6543`) is designed for that; the **Session pooler** (port `5432`)
-also works at this app's traffic. Check `/api/health` and sign-in after the first deploy. Keep `AUTO_MIGRATE=false`
-on Vercel and run new migrations from this PC (`DATABASE_URL=… alembic upgrade head`).
+`backend/certs/supabase-ca.crt`; it is not secret). Keep `AUTO_MIGRATE=false` on Vercel and run new migrations from
+this PC against the **Session pooler** (`5432`): `DATABASE_URL=… alembic upgrade head`.
+
+**Which pooler.** Vercel functions open one new connection per request (no connection pool), which is what Supabase's
+**Transaction pooler** (port `6543`) is made for: use it for `DATABASE_URL` on Vercel. The **Session pooler** (port
+`5432`) also works at this app's traffic and is what this PC uses.
+
+**pg8000 on the Transaction pooler: verified.** On 2026-12-11 the Vercel entry point (`api/index.py`, `VERCEL=1`, one
+connection per request) connected through port `6543` with `DATABASE_SSL=verify`, the Supabase CA certificate and
+the same user and password as port `5432`, and ran parameterised queries on 3 separate connections inside read-only
+transactions without errors. The only difference in the address is the port:
+
+| Use | Address |
+|---|---|
+| Vercel (`DATABASE_URL`) | `postgresql://postgres.PROJECT-REF:PASSWORD@aws-N-REGION.pooler.supabase.com:6543/postgres` |
+| This PC, migrations, the copy tool | `postgresql://postgres.PROJECT-REF:PASSWORD@aws-N-REGION.pooler.supabase.com:5432/postgres` |
+
+Transaction mode hands each transaction to any free server connection, so session-level features (`SET`, `LISTEN`,
+advisory locks held across transactions, server-side cursors) must not be relied on over `6543`. This app uses none
+of them in requests. Alembic migrations and the copy tool run long transactions and should keep using `5432`. If a
+request ever fails on `6543` with an error about prepared statements, switch `DATABASE_URL` on Vercel to `5432`.
+
+Check `/api/health` and sign-in after the first deploy.
 
 ## Running the tests on PostgreSQL
 
