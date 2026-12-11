@@ -27,6 +27,24 @@ You need **Python 3.11–3.14** and **MySQL 8** running. Node.js is optional: a 
 
 Later runs skip finished steps and start in about 10 seconds. To stop the server, double-click `STOP-APPLICATION.bat`. If Windows blocks the `.bat` file, see `RUN-HELP.txt` for the PowerShell alternative. Logs are in the `logs` folder.
 
+**PostgreSQL / Supabase.** `RUN-APPLICATION.bat` reads `DATABASE_URL` in `backend\.env`. When it is a `postgresql://` address, steps 4–5 change: MySQL is not needed, nothing is asked, and the connection is only *checked* (read-only, with the same SSL certificate verification the app uses: keep `DATABASE_SSL=verify` and `DATABASE_SSL_ROOT_CERT`). `DATABASE_URL` is never rewritten. If the check fails the script stops with the reason (wrong user or password, database unreachable, or a certificate problem) and what to fix. See `DATABASE-POSTGRES.md`.
+
+**No schema changes at startup.** The script starts the server with migrations switched off. If the database schema is older than the code, it stops and says so; back up the database, then run it with `-Migrate`. (Only a brand-new, empty MySQL database that the script has just created is set up automatically.)
+
+Options (run from PowerShell in the project folder: `powershell -NoProfile -ExecutionPolicy Bypass -File .\RUN-APPLICATION.ps1 <options>`; the `.bat` passes them through too):
+
+| Option | What it does |
+|---|---|
+| `-Port 8001` | Use another port (default 8000). Logs go to `logs\server-8001.log`. |
+| `-Migrate` | Apply schema migrations at this start. Back up the database first. |
+| `-NoInstall` | Do not install Python packages or rebuild the frontend; only check that they work. |
+| `-SkipTests` / `-RunTests` | Skip, or re-run, the automated tests (they use the separate MySQL test database). |
+| `-NoBrowser` | Do not open Chrome. |
+| `-NoPause` | Never wait for Enter (for scheduled or automated starts). |
+| `-Reconfigure` | MySQL only: ask for the MySQL root password again and recreate the app user. Ignored for PostgreSQL. |
+
+`STOP-APPLICATION.bat` (or `STOP-APPLICATION.ps1 -Port 8001`) stops only this folder's own server, the `backend\.venv` Python running `uvicorn app.main` on that port. Other Python programs, and other copies of Defect Display, are left running.
+
 Sign in at `http://localhost:8000/admin` with `admin` / `admin123`. You must set a new password straight away.
 
 `database\setup_mysql.sql` is only needed if you prefer to create the database by hand.

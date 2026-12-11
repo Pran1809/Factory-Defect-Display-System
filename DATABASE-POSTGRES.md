@@ -88,6 +88,32 @@ A JSON report is written to `logs\db-migration-<time>.json`.
    not copied back automatically.)
 4. Login sessions stay valid if `SECRET_KEY` stays the same (`backend\data\secret_key` locally).
 
+## Starting and stopping on PostgreSQL
+
+`RUN-APPLICATION.bat` / `RUN-APPLICATION.ps1` detect a `postgresql://` `DATABASE_URL` and then:
+
+- skip every MySQL step (service check, root password, database and user creation). `setup_db.py create` also
+  refuses to run, so a PostgreSQL `DATABASE_URL` is never rewritten and no MySQL password is reset;
+- check the connection read-only (`scripts\setup_db.py check`), using the app's own connection code, so
+  `DATABASE_SSL=verify` + `DATABASE_SSL_ROOT_CERT` are honoured. It reports the server version, the schema version and
+  whether the certificate was verified;
+- stop with a clear reason and fix if the check fails: user name or password rejected (exit 3), database unreachable
+  (exit 2), or SSL / certificate problem (exit 5). Several wrong passwords in a row can get this PC blocked by the
+  Supabase pooler for a while, so fix `.env` before trying again;
+- start the server with **migrations off** (`AUTO_MIGRATE=false` for that process only; `.env` is not changed). If the
+  schema is older than the code, the start stops; back up, then use `-Migrate`;
+- skip the Anthropic key question while `AI_TRANSLATION_ENABLED=false`.
+
+Read-only helpers: `backend\.venv\Scripts\python.exe scripts\setup_db.py engine` (which database, no connection),
+`... check` (connection and schema version), `... info` (row count per table).
+
+Useful options: `-NoInstall` (no `pip install` / frontend rebuild: use it while another copy of the server is running
+from the same `backend\.venv`), `-Port`, `-NoPause`, `-NoBrowser`, `-SkipTests`. Stop with `STOP-APPLICATION.bat`
+(`-Port N` for another port). It only stops this folder's `backend\.venv` Uvicorn server on that port.
+
+The automated tests never use PostgreSQL from `DATABASE_URL`: they need `TEST_DATABASE_URL` on a local test database,
+refuse hosted (Supabase) addresses, and force local media storage.
+
 ## Vercel
 
 Set `DATABASE_URL` in the Vercel project to the Supabase pooler address, plus `DATABASE_SSL=verify` and

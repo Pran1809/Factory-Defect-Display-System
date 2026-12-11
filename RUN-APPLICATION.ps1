@@ -1,18 +1,26 @@
 # Defect Display - one-step setup and start for Windows.
 # Run with RUN-APPLICATION.bat, or from PowerShell in this folder:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\RUN-APPLICATION.ps1
-# Options: -Reconfigure (ask for MySQL details again)  -RunTests (run the test suite again)
-#          -SkipTests  -NoBrowser
+# Options: -Reconfigure (MySQL only: ask for MySQL details again)  -RunTests (run the test suite again)
+#          -SkipTests  -NoBrowser  -Port 8000  -NoPause (no "Press Enter" prompts, for automation)
+#          -Migrate (apply database schema migrations at this start; back up the database first)
+#          -NoInstall (do not install Python packages or rebuild the frontend; only check that they work)
+# The database is chosen by DATABASE_URL in backend\.env:
+#   PostgreSQL (for example Supabase): the connection is checked read-only (SSL certificate verification kept);
+#     no MySQL is needed, nothing is asked, and DATABASE_URL is never rewritten.
+#   MySQL: the local MySQL server is checked and, on first use, the database and app user are created.
+# Startup never changes the database schema unless -Migrate is given (or a brand-new MySQL database was just
+# created by this script). If the schema is older than the code, the start stops and says so.
 # Every step is written to logs\setup-<date>.log. Passwords and keys are never written to any log.
 
-param([switch]$Reconfigure, [switch]$RunTests, [switch]$SkipTests, [switch]$NoBrowser)
+param([switch]$Reconfigure, [switch]$RunTests, [switch]$SkipTests, [switch]$NoBrowser,
+      [int]$Port = 8000, [switch]$NoPause, [switch]$Migrate, [switch]$NoInstall)
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Backend = Join-Path $Root 'backend'
 $Frontend = Join-Path $Root 'frontend'
 $Logs = Join-Path $Root 'logs'
-$Port = 8000
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $LogFile = Join-Path $Logs "setup-$Stamp.log"
@@ -50,7 +58,7 @@ function Fail([string]$Message, [string]$Hint = '') {
     Save-Status
     Write-Host ''
     Write-Host "Setup stopped. Full log: $LogFile" -ForegroundColor Red
-    Read-Host 'Press Enter to close'
+    if (-not $NoPause) { Read-Host 'Press Enter to close' }
     exit 1
 }
 # Runs an external program, sends all its output to the log, returns the exit code.
@@ -100,6 +108,18 @@ function Get-EnvValue([string]$Key) {
         if ($line -match "^\s*$Key\s*=(.*)$") { return $Matches[1].Trim() }
     }
     return ''
+}
+# Runs scripts\setup_db.py and returns its JSON answer as an object plus the exit code (never contains passwords).
+function Invoke-DbHelper([string[]]$ArgList) {
+    $r = Get-Result $VenvPy (@((Join-Path $Root 'scripts\setup_db.py')) + $ArgList)
+    $json = $null
+    foreach ($l in ($r.Text -split "`n")) { if ($l.Trim().StartsWith('{')) { try { $json = $l | ConvertFrom-Json } catch { } } }
+    return [pscustomobject]@{ Code = $r.Code; Json = $json; Text = $r.Text }
+}
+# True when a process command line is THIS project's Uvicorn server (its own backend\.venv and app.main).
+function Test-OurServer([string]$CommandLine) {
+    $venv = [regex]::Escape((Join-Path $Backend '.venv'))
+    return ($CommandLine -match 'uvicorn' -and $CommandLine -match 'app\.main' -and $CommandLine -match $venv)
 }
 function Get-PortOwner([int]$P) {
     $c = Get-NetTCPConnection -LocalPort $P -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -186,6 +206,8 @@ $hashFile = Join-Path $Venv '.requirements-hash'
 $installed = (Test-Path $hashFile) -and ((Get-Content $hashFile -Raw).Trim() -eq $reqHash)
 if ($installed) {
     Write-Log 'Packages already installed for these requirements (skipping download).'
+} elseif ($NoInstall) {
+    Write-Log 'Package installation skipped (-NoInstall); only checking that the installed packages import.' 'WARN'
 } else {
     Write-Log 'Installing packages (first time takes a few minutes) ...'
     Invoke-Logged $VenvPy @('-m', 'pip', 'install', '--upgrade', 'pip', '--disable-pip-version-check') | Out-Null
@@ -233,7 +255,9 @@ Write-Log ("Node.js: " + $(if ($node) { $node } else { 'not installed' }) + ", n
 $builtMarker = Join-Path $Frontend '.built-on-this-pc'
 $nodeOk = $false
 if ($node -match '^v(\d+)') { $nodeOk = [int]$Matches[1] -ge 18 }
-if ($nodeOk -and $npm -and -not (Test-Path $builtMarker)) {
+if ($NoInstall) {
+    Write-Log 'Frontend build skipped (-NoInstall); using the existing frontend\dist.'
+} elseif ($nodeOk -and $npm -and -not (Test-Path $builtMarker)) {
     Write-Log 'Building the React frontend with Vite on this PC ...'
     $backup = Join-Path $Frontend "dist-before-build-$Stamp"
     if (Test-Path $Dist) { Copy-Item $Dist $backup -Recurse }
@@ -257,7 +281,17 @@ if (-not (Test-Path (Join-Path $Dist 'index.html'))) {
 }
 Done 'Frontend is ready and will be served by FastAPI.'
 
-# ---------------------------------------------------------------- 5. mysql service
+# ---------------------------------------------------------------- 5. which database
+$eng = Invoke-DbHelper @('engine')
+$DbEngine = if ($eng.Json) { $eng.Json.engine } else { 'unknown' }
+$Status.database_engine = $DbEngine
+$CreatedNow = $false
+if ($DbEngine -eq 'postgresql') {
+Step 'mysql' '5. Database server'
+Write-Log 'DATABASE_URL uses PostgreSQL (for example Supabase). Local MySQL is not needed: skipping the MySQL checks.'
+if ($Reconfigure) { Write-Log '-Reconfigure only sets up a local MySQL database and would replace DATABASE_URL; ignored for PostgreSQL.' 'WARN' }
+Done 'PostgreSQL selected; no local database server needed.'
+} else {
 Step 'mysql' '5. MySQL server'
 $svc = Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'mysql|mariadb' -or $_.DisplayName -match 'mysql|mariadb' } | Select-Object -First 1
 if ($svc) {
@@ -286,15 +320,36 @@ if (-not (Get-NetTCPConnection -LocalPort $MySqlPort -State Listen -ErrorAction 
     Fail "Nothing is listening on MySQL port $MySqlPort." 'Make sure MySQL 8 is installed and running (MySQL Installer or services.msc), then run this again.'
 }
 Done "MySQL is running on port $MySqlPort."
+}
 
 # ---------------------------------------------------------------- 6. database + .env
 Step 'database' '6. Database and backend\.env'
 $envFile = Join-Path $Backend '.env'
 $dbOk = $false
-if ((Test-Path $envFile) -and -not $Reconfigure) {
-    $res = (Get-Result $VenvPy @((Join-Path $Root 'scripts\setup_db.py'), 'check')).Text
-    Write-Log "Existing settings check: $res"
-    if ($res -match '"ok": true') { $dbOk = $true }
+$DbCheck = $null
+if ($DbEngine -eq 'postgresql') {
+    # Read-only check with the application's own connection code (same driver, SSL certificate verification).
+    # Nothing is asked and nothing is written: DATABASE_URL in backend\.env is never changed here.
+    Write-Log 'Checking the PostgreSQL connection (read-only) ...'
+    $chk = Invoke-DbHelper @('check')
+    if ($chk.Code -ne 0 -or -not $chk.Json -or -not $chk.Json.ok) {
+        $reason = if ($chk.Json -and $chk.Json.reason) { $chk.Json.reason } else { 'no answer from the database check' }
+        $hint = switch ($chk.Code) {
+            3 { 'The database rejected the user name or password. Check DATABASE_URL in backend\.env (the Supabase user is postgres.<project-ref>; special characters in the password must be URL-encoded, for example @ as %40). Several wrong attempts can make Supabase block this computer for a while.' }
+            5 { 'SSL / certificate problem. Keep DATABASE_SSL=verify and set DATABASE_SSL_ROOT_CERT to the CA certificate downloaded from your Supabase dashboard (certs\supabase-ca.crt). Do not switch to DATABASE_SSL=require to get past this.' }
+            2 { 'Could not reach the database. Check the internet connection, that DATABASE_URL uses the Session pooler address (port 5432), and that the Supabase project is not paused.' }
+            default { 'See the reason above. backend\.env was not changed.' }
+        }
+        Fail "PostgreSQL connection failed: $reason" $hint
+    }
+    $DbCheck = $chk.Json
+    Write-Log ("PostgreSQL {0}: {1} tables, schema version {2} (code expects {3}), SSL {4}{5}" -f $DbCheck.server_version, $DbCheck.tables, $DbCheck.schema_version, $DbCheck.code_version, $DbCheck.ssl, $(if ($DbCheck.certificate_verified) { ', certificate verified' } else { ', CERTIFICATE NOT VERIFIED' }))
+    if (-not $DbCheck.certificate_verified) { Write-Log 'The database certificate is not being verified. Set DATABASE_SSL=verify and DATABASE_SSL_ROOT_CERT in backend\.env.' 'WARN' }
+    $dbOk = $true
+} elseif ((Test-Path $envFile) -and -not $Reconfigure) {
+    $chk = Invoke-DbHelper @('check')
+    Write-Log "Existing settings check: $($chk.Text)"
+    if ($chk.Json -and $chk.Json.ok) { $dbOk = $true; $DbCheck = $chk.Json }
 }
 if (-not $dbOk) {
     Write-Host ''
@@ -310,15 +365,37 @@ if (-not $dbOk) {
             Remove-Item Env:\DD_MYSQL_ROOT_PASSWORD -ErrorAction SilentlyContinue
         }
         Write-Log "Database setup result: $res"
-        if ($res -match '"ok": true') { $dbOk = $true }
+        if ($res -match '"ok": true') { $dbOk = $true; $CreatedNow = $true }
         elseif ($res -match 'Access denied') { Write-Log "Wrong username or password (attempt $try of 3)." 'WARN' }
         else { Fail 'Could not set up the database.' 'The MySQL error is in the line above.' }
     }
     if (-not $dbOk) { Fail 'MySQL login failed 3 times.' 'Check the root password (MySQL Workbench can confirm it) and run this again.' }
+    $chk = Invoke-DbHelper @('check')
+    if ($chk.Json -and $chk.Json.ok) { $DbCheck = $chk.Json }
 }
+# ---- schema version: startup never migrates unless asked (or the MySQL database was created just now)
+$MigrateNow = [bool]$Migrate
+if ($DbCheck -and -not $DbCheck.code_version) {
+    Write-Log 'Could not read the schema version the code expects; the schema version check was skipped (migrations stay off unless -Migrate).' 'WARN'
+}
+if ($DbCheck -and $DbCheck.code_version -and -not $DbCheck.schema_current) {
+    $empty = (-not $DbCheck.schema_version) -and ([int]$DbCheck.tables -eq 0)
+    if ($Migrate) {
+        Write-Log "Schema version $($DbCheck.schema_version) will be upgraded to $($DbCheck.code_version) at this start (-Migrate)." 'WARN'
+    } elseif ($CreatedNow -or ($empty -and $DbEngine -eq 'mysql')) {
+        Write-Log 'New, empty MySQL database: the tables will be created at this start.'
+        $MigrateNow = $true
+    } else {
+        Fail ("The database schema is at version '{0}' but this code expects '{1}'. Nothing was changed." -f $DbCheck.schema_version, $DbCheck.code_version) `
+             'Back up the database, then run RUN-APPLICATION.ps1 -Migrate to upgrade the schema.'
+    }
+}
+$Status.migrations = $(if ($MigrateNow) { 'applied at this start' } else { 'off (schema not changed at startup)' })
 # Anthropic key: optional, asked once.
 $skipMarker = Join-Path $Backend 'data\.anthropic-key-skipped'
-if (-not (Get-EnvValue 'ANTHROPIC_API_KEY') -and (-not (Test-Path $skipMarker) -or $Reconfigure)) {
+$aiOff = (Get-EnvValue 'AI_TRANSLATION_ENABLED') -match '^(false|0|no|off)$'
+if ($aiOff) { Write-Log 'AI translation is switched off (AI_TRANSLATION_ENABLED=false); not asking for an Anthropic key.' }
+if (-not $aiOff -and -not $NoPause -and -not (Get-EnvValue 'ANTHROPIC_API_KEY') -and (-not (Test-Path $skipMarker) -or $Reconfigure)) {
     Write-Host ''
     Write-Host 'Optional: paste your Anthropic (Claude) API key for Tamil explanations (input hidden).' -ForegroundColor Yellow
     Write-Host 'Press Enter to skip; manual Tamil entry still works and you can add the key later.' -ForegroundColor Yellow
@@ -335,7 +412,7 @@ if (-not (Get-EnvValue 'ANTHROPIC_API_KEY') -and (-not (Test-Path $skipMarker) -
     } finally { Remove-Item Env:\DD_ANTHROPIC_KEY -ErrorAction SilentlyContinue }
 }
 $Status.anthropic_key = $(if (Get-EnvValue 'ANTHROPIC_API_KEY') { 'configured' } else { 'not set' })
-Done 'Database connection works and backend\.env is configured.'
+Done ("Database connection works ({0}); backend\.env was {1}." -f $DbEngine, $(if ($CreatedNow) { 'written for the new MySQL database' } else { 'not changed' }))
 
 # ---------------------------------------------------------------- 7. tests
 Step 'tests' '7. Automated tests (separate test database)'
@@ -368,10 +445,14 @@ Step 'port' "8. Port $Port"
 $owner = Get-PortOwner $Port
 if ($owner) {
     Write-Log "Port $Port is used by $($owner.Name) (PID $($owner.Id)): $($owner.CommandLine)" 'WARN'
-    if ($owner.CommandLine -match 'uvicorn' -and $owner.CommandLine -match 'app\.main') {
-        Write-Log 'It is an earlier Defect Display server; restarting it.'
+    if (Test-OurServer $owner.CommandLine) {
+        Write-Log 'It is an earlier Defect Display server of this project; restarting it.'
+        $parent = (Get-CimInstance Win32_Process -Filter "ProcessId=$($owner.Id)" -ErrorAction SilentlyContinue).ParentProcessId
         Stop-Process -Id $owner.Id -Force
+        $pp = Get-CimInstance Win32_Process -Filter "ProcessId=$parent" -ErrorAction SilentlyContinue
+        if ($pp -and (Test-OurServer $pp.CommandLine)) { Stop-Process -Id $parent -Force -ErrorAction SilentlyContinue }
     } else {
+        if ($NoPause) { Fail "Port $Port is in use by $($owner.Name), which is not this project's server. Nothing was stopped." 'Close that program, or start on another port with -Port.' }
         $ans = Read-Host "Port $Port is used by $($owner.Name). Stop that program so Defect Display can use the port? (Y/N)"
         if ($ans -notmatch '^[Yy]') { Fail "Port $Port is in use by $($owner.Name)." 'Close that program and run this again.' }
         Stop-Process -Id $owner.Id -Force
@@ -382,13 +463,22 @@ if ($owner) {
 Done "Port $Port is free."
 
 # ---------------------------------------------------------------- 9. start
-Step 'server' '9. Starting the FastAPI server (Uvicorn on 0.0.0.0:8000)'
-$serverLog = Join-Path $Logs 'server.log'
-$serverOut = Join-Path $Logs 'server-output.log'
-if (Test-Path $serverLog) { Move-Item $serverLog (Join-Path $Logs "server-$Stamp-previous.log") -Force }
-$proc = Start-Process -FilePath $VenvPy -ArgumentList @('-m', 'uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', "$Port") `
-    -WorkingDirectory $Backend -RedirectStandardError $serverLog -RedirectStandardOutput $serverOut -WindowStyle Hidden -PassThru
-Set-Content -Path (Join-Path $Logs 'server.pid') -Value $proc.Id
+Step 'server' "9. Starting the FastAPI server (Uvicorn on 0.0.0.0:$Port)"
+$serverLog = Join-Path $Logs $(if ($Port -eq 8000) { 'server.log' } else { "server-$Port.log" })
+$serverOut = Join-Path $Logs $(if ($Port -eq 8000) { 'server-output.log' } else { "server-$Port-output.log" })
+if (Test-Path $serverLog) { Move-Item $serverLog ($serverLog -replace '\.log$', "-$Stamp-previous.log") -Force }
+# The server process gets AUTO_MIGRATE for this start only (backend\.env is not changed).
+$oldMigrate = $env:AUTO_MIGRATE
+$env:AUTO_MIGRATE = $(if ($MigrateNow) { 'true' } else { 'false' })
+Write-Log ("Database: {0} | schema migrations at startup: {1}" -f $DbEngine, $(if ($MigrateNow) { 'ON (this start only)' } else { 'off' }))
+try {
+    $proc = Start-Process -FilePath $VenvPy -ArgumentList @('-m', 'uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', "$Port") `
+        -WorkingDirectory $Backend -RedirectStandardError $serverLog -RedirectStandardOutput $serverOut -WindowStyle Hidden -PassThru
+} finally {
+    if ($null -eq $oldMigrate) { Remove-Item Env:\AUTO_MIGRATE -ErrorAction SilentlyContinue } else { $env:AUTO_MIGRATE = $oldMigrate }
+}
+$pidFile = if ($Port -eq 8000) { 'server.pid' } else { "server-$Port.pid" }
+Set-Content -Path (Join-Path $Logs $pidFile) -Value $proc.Id
 Write-Log "Server process started (PID $($proc.Id)). Waiting for it to answer ..."
 $up = $false
 for ($i = 0; $i -lt 60; $i++) {
@@ -400,7 +490,7 @@ if (-not $up) {
     $tail = if (Test-Path $serverLog) { (Get-Content $serverLog -Tail 30) -join "`n" } else { '' }
     Add-Content -Path $LogFile -Value "---- server.log (last 30 lines) ----`n$tail" -Encoding UTF8
     Write-Host $tail -ForegroundColor DarkGray
-    Fail 'The server did not start.' 'The server error is shown above and in logs\server.log.'
+    Fail 'The server did not start.' "The server error is shown above and in $serverLog."
 }
 Done "Server is running (PID $($proc.Id))."
 
@@ -408,7 +498,7 @@ Done "Server is running (PID $($proc.Id))."
 Step 'verify' '10. Verifying the running application'
 $code = Invoke-Logged $VenvPy @((Join-Path $Root 'scripts\verify.py'), "http://127.0.0.1:$Port")
 Get-Content (Join-Path $Logs 'verify-report.txt') | ForEach-Object { Write-Host "  $_" }
-if ($code -ne 0) { Fail 'Some live checks failed.' 'See logs\verify-report.txt and logs\server.log.' }
+if ($code -ne 0) { Fail 'Some live checks failed.' "See logs\verify-report.txt and $serverLog." }
 $info = Get-Output $VenvPy @((Join-Path $Root 'scripts\setup_db.py'), 'info')
 Write-Log "Database tables: $info"
 Done 'Admin, TV display, API docs, database and live updates all respond.'
@@ -424,13 +514,14 @@ Save-Status
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Green
 Write-Host '  Defect Display is running' -ForegroundColor Green
+Write-Host ("  Database:    {0}{1}" -f $(if ($DbEngine -eq 'postgresql') { 'PostgreSQL' } else { 'MySQL' }), $(if ($DbCheck -and $DbCheck.certificate_verified) { ' (SSL certificate verified)' } else { '' })) -ForegroundColor Green
 Write-Host "  Admin:       http://localhost:$Port/admin" -ForegroundColor Green
 Write-Host "  TV display:  http://localhost:$Port/display" -ForegroundColor Green
 Write-Host "  API docs:    http://localhost:$Port/docs" -ForegroundColor Green
 foreach ($ip in $ips) { Write-Host "  TVs on your network: http://$($ip):$Port/display" -ForegroundColor Green }
 Write-Host '  First sign-in: admin / admin123 (you will be asked to set a new password)' -ForegroundColor Green
 Write-Host '  The server keeps running after you close this window.' -ForegroundColor Green
-Write-Host '  To stop it: double-click STOP-APPLICATION.bat' -ForegroundColor Green
+Write-Host $(if ($Port -eq 8000) { '  To stop it: double-click STOP-APPLICATION.bat' } else { "  To stop it: STOP-APPLICATION.bat -Port $Port" }) -ForegroundColor Green
 Write-Host '============================================================' -ForegroundColor Green
 if (-not $NoBrowser) {
     $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") |
@@ -438,4 +529,4 @@ if (-not $NoBrowser) {
     if ($chrome) { Start-Process $chrome @("http://localhost:$Port/admin", "http://localhost:$Port/display") }
     else { Start-Process "http://localhost:$Port/admin" }
 }
-Read-Host 'Press Enter to close this window'
+if (-not $NoPause) { Read-Host 'Press Enter to close this window' }
