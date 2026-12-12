@@ -3,6 +3,7 @@ import os
 import secrets
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,6 +19,34 @@ class ConfigurationError(RuntimeError):
 def on_vercel() -> bool:
     """True inside a Vercel function (Vercel sets VERCEL=1 there; it is not set on this PC)."""
     return bool(os.environ.get("VERCEL"))
+
+
+def normalize_supabase_url(value: str) -> str:
+    """The bare Supabase project address, for example https://example.supabase.co.
+
+    The Supabase client adds /storage/v1/... itself, so a copied REST address (ending in /rest/v1) would produce
+    /rest/v1/storage/v1/... and every photo and video would fail with 404. That one known ending and trailing
+    slashes are removed; anything else unexpected is refused. The value is never repeated in the message, in case
+    something secret was pasted into the wrong setting."""
+    text = value.strip()
+    try:
+        u = urlsplit(text)
+        u.port  # noqa: B018 - reading it checks that it is a number
+        valid = u.scheme in ("http", "https") and bool(u.hostname) and not any(c.isspace() for c in text)
+    except ValueError:
+        valid = False
+    if not valid:
+        problem = "is not a valid web address"
+    elif "@" in u.netloc:
+        problem = "must not contain a user name or password"
+    elif "?" in text or "#" in text:
+        problem = "must not contain '?' or '#'"
+    elif u.path.rstrip("/") not in ("", "/rest/v1"):
+        problem = "contains an unexpected path"
+    else:
+        return f"{u.scheme}://{u.netloc}"
+    raise ConfigurationError(f"SUPABASE_URL {problem}. Use only the project address, for example "
+                             "https://YOUR-PROJECT-REF.supabase.co, with nothing after it.")
 
 
 class Settings(BaseSettings):
@@ -132,6 +161,10 @@ class Settings(BaseSettings):
         if mode not in ("local", "supabase"):
             raise RuntimeError(f"MEDIA_STORAGE must be auto, local or supabase (not {self.media_storage!r}).")
         return mode
+
+    def supabase_project_url(self) -> str:
+        """SUPABASE_URL as the Supabase client needs it. Raises ConfigurationError when it is not usable."""
+        return normalize_supabase_url(self.supabase_url or "")
 
     @property
     def cors_list(self) -> list[str]:
