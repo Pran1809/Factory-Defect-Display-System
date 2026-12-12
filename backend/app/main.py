@@ -46,6 +46,8 @@ def _check_media_storage() -> None:
                                      "(and cannot write). Set MEDIA_STORAGE=supabase, SUPABASE_URL and "
                                      "SUPABASE_SECRET_KEY in the Vercel project's environment variables.")
         settings.upload_path.mkdir(parents=True, exist_ok=True)
+    elif settings.supabase_url:
+        settings.supabase_project_url()  # a wrong address is reported at startup, not only when a photo is opened
 
 
 @asynccontextmanager

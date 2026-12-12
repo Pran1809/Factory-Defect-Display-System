@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-from ..config import get_settings
+from ..config import ConfigurationError, get_settings
 
 log = logging.getLogger("media_store")
 LOCAL, SUPABASE = "local", "supabase"
@@ -60,8 +60,12 @@ class SupabaseStore:
             raise StorageError("Supabase Storage is not configured on the server (SUPABASE_URL / SUPABASE_SECRET_KEY).")
         with self._lock:
             if self._client is None:
+                try:
+                    url = s.supabase_project_url()
+                except ConfigurationError as e:  # the message names the setting, never its value
+                    raise StorageError(str(e)) from e
                 from supabase import ClientOptions, create_client
-                self._client = create_client(s.supabase_url, s.supabase_secret_key,
+                self._client = create_client(url, s.supabase_secret_key,
                                              options=ClientOptions(storage_client_timeout=int(s.supabase_timeout_seconds),
                                                                    auto_refresh_token=False, persist_session=False))
         return self._client.storage.from_(s.supabase_bucket)
