@@ -129,6 +129,15 @@
 .landing { min-height: 100vh; background: linear-gradient(180deg, var(--surface) 0%, var(--paper) 70%); overflow: hidden; }
 .landing-nav { max-width: 1200px; margin: 0 auto; padding: 22px 28px; display: flex; justify-content: space-between; align-items: center; }
 .wordmark { white-space: nowrap; display: inline-flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -0.01em; text-decoration: none; color: var(--ink); }
+/* Company logo: the height is set, the width follows (501 x 106 original), never stretched or cropped */
+.logo { display: inline-block; flex: none; line-height: 0; background: #fff; border-radius: var(--r-sm); padding: 4px 6px; }
+.logo img { display: block; height: 40px; width: auto; max-width: 100%; object-fit: contain; }
+.auth-card .wordmark { flex-direction: column; align-items: flex-start; }
+.auth-card .wordmark, .auth-card .logo { max-width: 100%; }
+.auth-card .logo { padding: 0; }
+.auth-card .logo img { width: 246px; height: auto; }
+@media (max-width: 760px) { .logo img { height: 30px; } .admin-bar .wordmark-name, .u-brand .wordmark-name { display: none; } }
+.admin-bar .wordmark { flex: none; }
 .nav-link { text-decoration: none; color: var(--steel); font-size: var(--t-sm); font-weight: 550; }
 .nav-link:hover { color: var(--ink); }
 .nav-links { display: flex; gap: 20px; }
@@ -283,7 +292,7 @@
   .editor-side { position: static; }
 }
 @media (max-width: 760px) {
-  .admin-bar { padding: 0 16px; gap: 12px; }
+  .admin-bar { padding: 8px 16px; gap: 8px 12px; height: auto; min-height: 60px; flex-wrap: wrap; justify-content: flex-end; }
   .admin-nav { display: none; }
   .admin-main { padding: 20px 16px 64px; }
   .grid-2, .preview-text, .preview-photos { grid-template-columns: 1fr; }

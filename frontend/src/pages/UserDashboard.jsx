@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { FittedImage } from '../components/PhotoMark'
 import useFeed from '../display/useFeed'
-import { Mark } from './Landing'
+import Logo from '../components/Logo'
 import '../styles/user.css'
 
 // Public, read-only view of the live display data.
@@ -71,7 +71,7 @@ export default function UserDashboard() {
   return (
     <div className="u-page">
       <header className="u-bar">
-        <span className="u-brand"><Mark /> Defect Display</span>
+        <span className="u-brand"><Logo /><span className="wordmark-name">Defect Display</span></span>
         <span className={`u-conn ${!online ? 'is-off' : live ? 'is-live' : ''}`} role="status" aria-live="polite">
           <span className="u-conn-dot" aria-hidden="true" />
           {!online ? 'Offline, showing the last update' : live ? 'Live' : 'Updating automatically'}
@@ -108,7 +108,7 @@ export default function UserDashboard() {
 
             {stats.active === 0 ? (
               <div className="u-empty">
-                <svg width="64" height="64" viewBox="0 0 32 32" aria-hidden="true"><path d="M7 16.5l3.2 3.2L16 13" stroke="var(--pass)" strokeWidth="2.4" fill="none" strokeLinecap="round" strokeLinejoin="round" /><path d="M19 12l6 6M25 12l-6 6" stroke="var(--reject)" strokeWidth="2.4" strokeLinecap="round" /></svg>
+                <Logo />
                 <h2>No active quality alerts</h2>
                 <p>When a complaint is published to the factory display, it appears here automatically.</p>
               </div>

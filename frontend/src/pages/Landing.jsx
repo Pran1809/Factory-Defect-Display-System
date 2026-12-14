@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import Logo from '../components/Logo'
 
 /** Hero = the real live display, running inside a TV frame. */
 export default function Landing() {
@@ -16,7 +17,7 @@ export default function Landing() {
   return (
     <main className="landing">
       <nav className="landing-nav">
-        <span className="wordmark"><Mark /> Defect Display</span>
+        <span className="wordmark"><Logo /><span className="wordmark-name">Defect Display</span></span>
         <span className="nav-links">
           <Link to="/user" className="nav-link">User dashboard</Link>
           <Link to="/admin" className="nav-link">Admin dashboard</Link>
@@ -55,15 +56,5 @@ export default function Landing() {
         <figcaption className="muted small">Live: this is what the factory screens are showing right now.</figcaption>
       </figure>
     </main>
-  )
-}
-
-export function Mark() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="currentColor" />
-      <path d="M7 16.5l3.2 3.2L16 13" stroke="#2FC266" strokeWidth="2.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M19 12l6 6M25 12l-6 6" stroke="#FF4D40" strokeWidth="2.6" strokeLinecap="round" />
-    </svg>
   )
 }
