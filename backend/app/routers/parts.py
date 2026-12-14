@@ -13,6 +13,7 @@ from ..services.lifecycle import (
     current_for, part_label, record_event, revoke_approval_if_changed, source_hash, text_of,
 )
 from ..services.translator import HINDI_CHARS, TAMIL_CHARS, TranslationError, translate_part
+from ..services.tafe_complaints import lock_fields
 from .common import err, finish, load, load_part, touch
 
 router = APIRouter(prefix="/api/admin", tags=["parts"])
@@ -48,6 +49,8 @@ def update_part(part_id: int, body: PartUpdate, db: Session = Depends(get_db), a
         return finish(db, c, admin, affects_display=False)
     part.updated_at = utcnow()
     touch(c, admin)
+    if part.sort_order == min(p.sort_order for p in c.parts):
+        lock_fields(c, ["part." + k for k in changed])
     revoked = revoke_approval_if_changed(db, c, admin.id, parts=[part])
     record_event(db, c, "part_edited", admin.id, note=f"{part_label(c, part)}: " + ", ".join(changed))
     return finish(db, c, admin, affects_display=c.status_code == PUBLISHED,

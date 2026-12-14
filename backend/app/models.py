@@ -89,6 +89,17 @@ class Complaint(TimestampMixin, Base):
     original_complaint: Mapped[str | None] = mapped_column(LongText)  # historical; now the defective part's description
     customer_requirements: Mapped[str | None] = mapped_column(LongText)
 
+    # Rejection Hub: where the complaint came from, and the TAFE Channel link
+    source: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual", nullable=False)
+    notification_no: Mapped[str | None] = mapped_column(String(20), unique=True)
+    notification_type: Mapped[str | None] = mapped_column(String(8))
+    tips_level: Mapped[str | None] = mapped_column(String(4))
+    tafe_status: Mapped[str | None] = mapped_column(String(80))
+    tafe_values: Mapped[str | None] = mapped_column(LongText)      # JSON: the last values TAFE gave, per field
+    locked_fields: Mapped[str | None] = mapped_column(Text)        # JSON list: fields a person edited (sync keeps them)
+    tafe_conflicts: Mapped[str | None] = mapped_column(LongText)   # JSON: TAFE changed a locked field -> decide
+    tafe_synced_at: Mapped[datetime | None] = mapped_column(DateTime)
+
     status_code: Mapped[str] = mapped_column(
         String(20), ForeignKey("publication_statuses.code"), nullable=False, default=DRAFT
     )
@@ -114,6 +125,9 @@ class Complaint(TimestampMixin, Base):
     )
     events: Mapped[list["PublicationEvent"]] = relationship(
         back_populates="complaint", cascade="all, delete-orphan", order_by="PublicationEvent.id",
+    )
+    tafe_notification: Mapped["TafeNotification | None"] = relationship(
+        primaryjoin="Complaint.id == foreign(TafeNotification.complaint_id)", uselist=False, viewonly=True,
     )
 
     def media_for(self, part_id: int | None) -> list["MediaAttachment"]:
@@ -285,3 +299,129 @@ class PublicationEvent(Base):
 
     complaint: Mapped[Complaint] = relationship(back_populates="events")
     admin: Mapped[Administrator | None] = relationship(lazy="joined")
+
+
+# ======================================================================================================
+# Rejection Hub: TAFE Channel sync, complaint history, process documents and AI root-cause drafts
+# ======================================================================================================
+MANUAL, TAFE, = "manual", "tafe"  # complaint sources
+
+
+class TafeNotification(TimestampMixin, Base):
+    """One rejection notification as read from TAFE Channel (read-only copy). Feeds the complaint and the
+    root-cause history. `detail` keeps everything from the details popup / 8D page (root causes, CAPA, ...)."""
+    __tablename__ = "tafe_notifications"
+    __table_args__ = (
+        Index("ix_tafe_notif_part", "part_number"),
+        Index("ix_tafe_notif_date", "notification_date"),
+        MYSQL_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    notification_no: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)  # normalized digits
+    tips_level: Mapped[str | None] = mapped_column(String(4))          # "I" or "II"
+    notification_type: Mapped[str | None] = mapped_column(String(8))   # A1, A5, N7 ...
+    rejection_type: Mapped[str | None] = mapped_column(String(80))
+    notification_date: Mapped[date | None] = mapped_column(Date)
+    part_number: Mapped[str | None] = mapped_column(String(100))
+    part_desc: Mapped[str | None] = mapped_column(String(300))
+    plant: Mapped[str | None] = mapped_column(String(20))
+    qty: Mapped[int | None] = mapped_column(Integer)
+    uom: Mapped[str | None] = mapped_column(String(10))
+    lot_no: Mapped[str | None] = mapped_column(String(60))
+    status: Mapped[str | None] = mapped_column(String(80))
+    priority_type: Mapped[str | None] = mapped_column(String(60))
+    defect_texts: Mapped[str | None] = mapped_column(LongText)        # JSON list of strings
+    detail: Mapped[str | None] = mapped_column(LongText)              # JSON object
+    resp_days: Mapped[str | None] = mapped_column(Text)               # JSON object (page 1 columns)
+    details_fetched_at: Mapped[datetime | None] = mapped_column(DateTime)
+    details_error: Mapped[str | None] = mapped_column(String(300))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)
+    complaint_id: Mapped[int | None] = mapped_column(ForeignKey("complaints.id", ondelete="SET NULL"))
+
+
+class SyncRun(Base):
+    """One TAFE sync. A run may need several calls (Vercel limits each call to a few minutes); `progress` says
+    where to continue. run_key makes scheduled runs unique per slot."""
+    __tablename__ = "sync_runs"
+    __table_args__ = (Index("ix_sync_runs_started", "started_at"), MYSQL_ARGS)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_key: Mapped[str] = mapped_column(String(60), unique=True, nullable=False)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)          # schedule | manual | cli
+    status: Mapped[str] = mapped_column(String(16), nullable=False)           # running | partial | done | failed
+    tries: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    date_from: Mapped[date] = mapped_column(Date, nullable=False)
+    date_to: Mapped[date] = mapped_column(Date, nullable=False)
+    plants: Mapped[str] = mapped_column(String(200), nullable=False)
+    progress: Mapped[str | None] = mapped_column(LongText)                    # JSON
+    stats: Mapped[str | None] = mapped_column(Text)                           # JSON
+    log: Mapped[str | None] = mapped_column(LongText)
+    error: Mapped[str | None] = mapped_column(String(500))
+    started_by_id: Mapped[int | None] = mapped_column(ForeignKey("administrators.id", ondelete="SET NULL"))
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class HistoryComplaint(Base):
+    """A row of the imported Customer Complaint Register (Excel). Used for analytics and as AI context."""
+    __tablename__ = "history_complaints"
+    __table_args__ = (
+        Index("ix_history_part", "part_number"),
+        Index("ix_history_date", "complaint_date"),
+        MYSQL_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    row_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)  # notification no or content hash
+    notification_no: Mapped[str | None] = mapped_column(String(20))
+    complaint_date: Mapped[date | None] = mapped_column(Date)
+    part_number: Mapped[str | None] = mapped_column(String(100))
+    part_desc: Mapped[str | None] = mapped_column(String(300))
+    qty: Mapped[int | None] = mapped_column(Integer)
+    plant: Mapped[str | None] = mapped_column(String(20))
+    nonconformance: Mapped[str | None] = mapped_column(Text)
+    category_raw: Mapped[str | None] = mapped_column(String(120))
+    category: Mapped[str | None] = mapped_column(String(120))     # normalized
+    disposition: Mapped[str | None] = mapped_column(String(200))
+    remarks: Mapped[str | None] = mapped_column(String(300))
+    source_file: Mapped[str | None] = mapped_column(String(255))
+    imported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class ProcessDocument(Base):
+    """A PFD or Control Plan read from an Excel file. `rows` is JSON: one object per process step /
+    characteristic. `applies_to` is a comma list of part numbers, or '*' for every part (generic)."""
+    __tablename__ = "process_documents"
+    __table_args__ = (MYSQL_ARGS,)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    doc_type: Mapped[str] = mapped_column(String(20), nullable=False)        # pfd | control_plan
+    part_number: Mapped[str | None] = mapped_column(String(100))
+    part_name: Mapped[str | None] = mapped_column(String(200))
+    applies_to: Mapped[str] = mapped_column(String(500), nullable=False)
+    doc_no: Mapped[str | None] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    rows: Mapped[str] = mapped_column(LongText, nullable=False)
+    uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey("administrators.id", ondelete="SET NULL"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class RootCauseDraft(Base):
+    """An AI root-cause suggestion for one defective part. Always reviewed by a person; never sent to TAFE."""
+    __tablename__ = "root_cause_drafts"
+    __table_args__ = (Index("ix_rca_part", "part_id", "id"), MYSQL_ARGS)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    complaint_id: Mapped[int] = mapped_column(ForeignKey("complaints.id", ondelete="CASCADE"), nullable=False)
+    part_id: Mapped[int] = mapped_column(ForeignKey("defective_parts.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)   # draft | accepted | discarded
+    content: Mapped[str] = mapped_column(LongText, nullable=False)      # JSON (the fields, edited or not)
+    evidence: Mapped[str | None] = mapped_column(LongText)              # JSON (what was given to the model)
+    model_name: Mapped[str | None] = mapped_column(String(100))
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("administrators.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    reviewed_by_id: Mapped[int | None] = mapped_column(ForeignKey("administrators.id", ondelete="SET NULL"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)

@@ -108,10 +108,32 @@ class Settings(BaseSettings):
     # Smart TV: while a worker plays a video, its complaint stays on screen until it stops, but never longer than this.
     tv_video_max_hold_seconds: int = 180
 
+    # ---------------------------------------------------------------- Rejection Hub: TAFE Channel sync
+    # Read-only reader of the TAFE Channel supplier portal. The user name and password are read ONLY here
+    # (backend/.env on the PC, Environment Variables on Vercel); they are never logged or sent to the browser.
+    tafe_url: str = "https://wb01.tafechannel.com"
+    tafe_user: str | None = None
+    tafe_pass: str | None = None
+    tafe_company: str = "TAFE"
+    tafe_vendor: str = "DS1615"             # our supplier code on TAFE Channel
+    tafe_plants: str = "1000,1030"          # plant codes to read, comma separated
+    tafe_sync_days: int = 45                # each scheduled sync looks back this many days
+    tafe_complaint_days: int = 45           # only notifications this recent become new complaints (older ones
+                                            # are kept as history for the AI, e.g. after a long backfill)
+    tafe_window_days: int = 31              # one TAFE search covers at most this many days (longer ranges are split)
+    tafe_timeout_seconds: float = 75
+    tafe_tries: int = 2
+    tafe_details_refresh_days: int = 7      # open notifications get their details read again after this many days
+    tafe_sync_times: str = "07:00,13:00"    # India time; used by the PC scheduler (Vercel uses vercel.json crons)
+    tafe_scheduler: bool = True             # PC only: run the sync at TAFE_SYNC_TIMES while the server runs
+    tafe_debug_dir: str = "data/tafe_debug" # PC only: odd TAFE replies are saved here (tokens removed)
+    tafe_auto_ai: bool = True               # during sync: tidy the English, pick a category, draft Hindi and Tamil
+    cron_secret: str | None = None          # Vercel Cron sends it as "Authorization: Bearer <CRON_SECRET>"
+
     # Runtime
     # Longest time one request may run on the host. Must match "maxDuration" in vercel.json. On Vercel the Anthropic
     # timeout and retries are reduced automatically so a translation always finishes (or fails cleanly) inside it.
-    function_max_seconds: int = 60
+    function_max_seconds: int = 300
     auto_migrate: bool = True
     frontend_dist: str = "../frontend/dist"
     log_level: str = "INFO"
@@ -139,6 +161,20 @@ class Settings(BaseSettings):
         if retries and per_try < 15:                            # too short to be useful: one longer attempt instead
             retries, per_try = 0, budget
         return min(timeout, per_try), retries
+
+    def sync_budget_seconds(self) -> float | None:
+        """How long one sync call may work before it saves its place and stops (Vercel); None = no limit (PC)."""
+        if not on_vercel():
+            return None
+        return max(20.0, self.function_max_seconds - 60.0)
+
+    @property
+    def tafe_configured(self) -> bool:
+        return bool((self.tafe_user or "").strip() and (self.tafe_pass or "").strip())
+
+    @property
+    def tafe_plant_list(self) -> list[str]:
+        return [p.strip() for p in self.tafe_plants.split(",") if p.strip()]
 
     def path(self, value: str) -> Path:
         p = Path(value)

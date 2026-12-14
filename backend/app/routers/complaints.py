@@ -4,6 +4,7 @@ import logging
 from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -11,8 +12,9 @@ from ..config import get_settings
 from ..db import get_db
 from ..models import (
     ARCHIVED, DRAFT, MULTIPLE, PUBLISHED, SINGLE, UNPUBLISHED,
-    Complaint, DefectivePart,
+    Complaint, DefectivePart, MediaAttachment,
 )
+from ..services.tafe_complaints import COMPLAINT_FIELDS, ai_process, keep_mine, lock_fields, use_tafe_value
 from ..schemas import ComplaintIn, ComplaintUpdate
 from ..security import require_admin
 from ..serializers import complaint_detail, complaint_summary, event_json
@@ -78,6 +80,7 @@ SORTS = {"updated": Complaint.updated_at.desc(), "created": Complaint.created_at
 def list_complaints(
     q: str | None = Query(None, max_length=200), status: str | None = None, category: str | None = None,
     plant: str | None = None, date_from: date | None = None, date_to: date | None = None, sort: str = "updated",
+    source: str | None = None, needs_photos: bool = False, conflicts: bool = False,
     page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db), admin=Depends(require_admin),
 ):
@@ -88,6 +91,7 @@ def list_complaints(
             DefectivePart.part_number.ilike(like), DefectivePart.defect_category.ilike(like),
             DefectivePart.description.ilike(like)))
         stmt = stmt.where(or_(Complaint.complaint_code.ilike(like), Complaint.plant.ilike(like),
+                              Complaint.notification_no.ilike(like),
                               Complaint.customer_name.ilike(like), Complaint.part_name.ilike(like),
                               Complaint.part_number.ilike(like), Complaint.batch_number.ilike(like),
                               Complaint.drawing_number.ilike(like), Complaint.machine_number.ilike(like), in_parts))
@@ -102,6 +106,13 @@ def list_complaints(
                           .where(DefectivePart.defect_category == category))
     if plant:
         stmt = stmt.where(Complaint.plant == plant)
+    if source in ("tafe", "manual"):
+        stmt = stmt.where(Complaint.source == source)
+    if needs_photos:
+        stmt = stmt.where(~exists().where(MediaAttachment.complaint_id == Complaint.id)
+                          .where(MediaAttachment.media_type == "image"))
+    if conflicts:
+        stmt = stmt.where(Complaint.tafe_conflicts.is_not(None))
     if date_from:
         stmt = stmt.where(Complaint.inspection_date >= date_from)
     if date_to:
@@ -156,6 +167,7 @@ def update_complaint(complaint_id: int, body: ComplaintUpdate, db: Session = Dep
     if not changed:
         return complaint_detail(c)
     touch(c, admin)
+    lock_fields(c, [k for k in changed if k in COMPLAINT_FIELDS])
     # material and customer requirements are part of what the explanations were written from
     revoked = revoke_approval_if_changed(db, c, admin.id)
     record_event(db, c, "edited", admin.id, note=("Changed: " + ", ".join(changed))[:500])
@@ -168,6 +180,11 @@ def delete_complaint(complaint_id: int, db: Session = Depends(get_db), admin=Dep
     c = load(db, complaint_id, lock=True)
     files = [(m.stored_filename, m.storage_backend) for m in c.media] + [(p.stored_filename, p.storage_backend) for p in c.photos]
     was_published, code = c.status_code == PUBLISHED, c.complaint_code
+    if c.source == "tafe" and c.tafe_notification is not None:
+        # deleted on purpose: the next TAFE sync must not create it again
+        from ..services.tafe_complaints import jdump, jload
+        n = c.tafe_notification
+        n.detail = jdump({**jload(n.detail, {}), "_dismissed": True})
     db.delete(c)
     db.commit()
     storage.delete_stored(files)
@@ -222,3 +239,48 @@ def restore(complaint_id: int, db: Session = Depends(get_db), admin=Depends(requ
         err(409, "not_archived", "Only archived complaints can be restored.")
     change_status(db, c, UNPUBLISHED, admin.id, "restored")
     return finish(db, c, admin, affects_display=False)
+
+
+# ---------------------------------------------------------------- TAFE Channel link
+
+class TafeFieldIn(BaseModel):
+    field: str = Field(min_length=1, max_length=60)
+
+
+def _tafe_complaint(db: Session, complaint_id: int) -> Complaint:
+    c = load(db, complaint_id, lock=True)
+    if c.source != "tafe":
+        err(409, "not_from_tafe", "This complaint was not created from TAFE Channel.")
+    return c
+
+
+@router.post("/complaints/{complaint_id}/tafe/use-tafe")
+def tafe_use_value(complaint_id: int, body: TafeFieldIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """Put TAFE's value back into a field (and unlock it, so later syncs update it again)."""
+    c = _tafe_complaint(db, complaint_id)
+    try:
+        use_tafe_value(db, c, body.field, admin.id)
+    except KeyError:
+        err(404, "unknown_field", "TAFE has no value for this field.")
+    touch(c, admin)
+    return finish(db, c, admin, affects_display=c.status_code == PUBLISHED)
+
+
+@router.post("/complaints/{complaint_id}/tafe/keep-mine")
+def tafe_keep_mine(complaint_id: int, body: TafeFieldIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    c = _tafe_complaint(db, complaint_id)
+    keep_mine(db, c, body.field, admin.id)
+    return finish(db, c, admin, affects_display=False)
+
+
+@router.post("/complaints/{complaint_id}/tafe/ai")
+def tafe_ai_now(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """Tidy the TAFE text with AI again and draft Hindi and Tamil now."""
+    c = _tafe_complaint(db, complaint_id)
+    from ..services.tafe_complaints import jdump, jload
+    vals = jload(c.tafe_values, {})
+    vals["_ai_pending"] = bool(vals.get("part.description"))
+    c.tafe_values = jdump(vals)
+    warnings = ai_process(db, c)
+    touch(c, admin)
+    return finish(db, c, admin, affects_display=False, extra={"warnings": warnings})

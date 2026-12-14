@@ -6,6 +6,8 @@ import MediaManager, { DEFAULT_LIMITS } from '../components/MediaManager'
 import { ConfirmDialog } from '../components/Modal'
 import PartCard from '../components/PartCard'
 import PreviewModal from '../components/PreviewModal'
+import RootCausePanel from '../components/RootCausePanel'
+import TafePanel from '../components/TafePanel'
 import { StatusPill, TamilPill, TranslationPill } from '../components/Status'
 import { useToast } from '../components/Toast'
 
@@ -43,6 +45,9 @@ const EVENT_LABELS = {
   tamil_approval_revoked: 'Tamil approval withdrawn',
   hindi_generated: 'Hindi generated', hindi_edited: 'Hindi edited', hindi_approved: 'Hindi approved',
   hindi_approval_revoked: 'Hindi approval withdrawn',
+  created_from_tafe: 'Created from TAFE Channel', tafe_updated: 'Updated from TAFE Channel',
+  tafe_value_used: 'TAFE value used', tafe_change_ignored: 'TAFE change ignored',
+  root_cause_drafted: 'Root cause suggested by AI', root_cause_accepted: 'Root cause accepted', root_cause_discarded: 'Root cause discarded',
 }
 
 const TYPES = [
@@ -310,7 +315,7 @@ export default function ComplaintEditor() {
 
   const general = detail?.general_media || []
   const legacy = detail?.legacy
-  const hasLegacy = legacy && Object.entries(legacy).some(([k, v]) => k !== 'quantity_supplied' && v !== null && v !== '' && v !== undefined)
+  const hasLegacy = detail?.source !== 'tafe' && legacy && Object.entries(legacy).some(([k, v]) => k !== 'quantity_supplied' && v !== null && v !== '' && v !== undefined)
   const oldPhotos = (detail?.parts || []).reduce((n, p) => n + p.media.length, 0) + general.length
   const shownBlockers = blockers || detail?.publish_blockers || []
   const hstate = detail?.hindi_translation_state || 'none'
@@ -324,6 +329,8 @@ export default function ComplaintEditor() {
         {!isNew && (
           <div className="pill-row">
             {detail.plant && <span className="pill plant-pill">Plant {detail.plant}</span>}
+            {detail.tafe && <span className="pill pill-neutral">TAFE {detail.tafe.notification_no}</span>}
+            {detail.source === 'tafe' && !(detail.parts.some((p) => p.media.some((m) => m.media_type === 'image'))) && <span className="pill pill-amber">Waiting for photos</span>}
             <span className="pill pill-neutral">{detail.complaint_type === 'multiple' ? `Multiple-Part, ${detail.parts.length} parts` : 'Single-Part'}</span>
             <StatusPill status={detail.status} /><TamilPill state={tstate} /><TranslationPill state={hstate} lang="hi" />
           </div>
@@ -332,6 +339,7 @@ export default function ComplaintEditor() {
 
       <div className="editor">
         <div className="editor-main">
+          {detail?.tafe && <TafePanel detail={detail} onDetail={(d) => applyDetail(d)} />}
           <section className="panel" aria-labelledby="type-title">
             <h2 id="type-title">1. Complaint type</h2>
             <div className="type-picker" role="radiogroup" aria-labelledby="type-title">
@@ -423,6 +431,10 @@ export default function ComplaintEditor() {
                     onDetail={(d) => { if (!isNew) applyDetail(d) }} />
                 </section>
               )}
+
+              {!isNew && detail.parts.map((sp, i) => (
+                <RootCausePanel key={sp.id} part={sp} index={i + 1} multiple={detail.parts.length > 1} />
+              ))}
 
               <div className="save-bar">
                 {anyDirty && <span className="muted small">You have unsaved changes.</span>}

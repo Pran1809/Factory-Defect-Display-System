@@ -6,7 +6,6 @@ import { ConfirmDialog } from '../components/Modal'
 import PreviewModal from '../components/PreviewModal'
 import { StatusPill, TamilPill, TranslationPill } from '../components/Status'
 import { useToast } from '../components/Toast'
-// test
 const TABS = [
   ['active', 'All', (s) => s.total - s.archived],
   ['published', 'On display', (s) => s.published],
@@ -18,7 +17,7 @@ export default function Dashboard() {
   const toast = useToast()
   const navigate = useNavigate()
   const [stats, setStats] = useState(null)
-  const [filters, setFilters] = useState({ status: 'active', q: '', category: '', plant: '', date_from: '', date_to: '', sort: 'updated' })
+  const [filters, setFilters] = useState({ status: 'active', q: '', category: '', plant: '', date_from: '', date_to: '', sort: 'updated', source: '', needs_photos: '', conflicts: '' })
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
   const [data, setData] = useState(null)
@@ -79,7 +78,7 @@ export default function Dashboard() {
     }
   }
 
-  const filtersActive = filters.q || filters.category || filters.plant || filters.date_from || filters.date_to
+  const filtersActive = filters.q || filters.category || filters.plant || filters.date_from || filters.date_to || filters.source || filters.needs_photos || filters.conflicts
   const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1
 
   return (
@@ -99,7 +98,7 @@ export default function Dashboard() {
       </div>
 
       <div className="toolbar">
-        <input type="search" className="search" placeholder="Search complaint ID, plant, part number or defect"
+        <input type="search" className="search" placeholder="Search complaint ID, TAFE no., plant, part number or defect"
           value={query} onChange={(e) => onSearch(e.target.value)} aria-label="Search complaints" />
         <select value={filters.category} onChange={(e) => setFilter('category', e.target.value)} aria-label="Defect category">
           <option value="">All defect categories</option>
@@ -113,13 +112,20 @@ export default function Dashboard() {
           <input type="date" value={filters.date_from} onChange={(e) => setFilter('date_from', e.target.value)} /></label>
         <label className="date-filter"><span>to</span>
           <input type="date" value={filters.date_to} onChange={(e) => setFilter('date_to', e.target.value)} /></label>
+        <select value={filters.source} onChange={(e) => setFilter('source', e.target.value)} aria-label="Source">
+          <option value="">All sources</option>
+          <option value="tafe">From TAFE Channel</option>
+          <option value="manual">Entered by hand</option>
+        </select>
+        <label className="check-filter"><input type="checkbox" checked={!!filters.needs_photos} onChange={(e) => setFilter('needs_photos', e.target.checked ? 'true' : '')} /> Waiting for photos</label>
+        <label className="check-filter"><input type="checkbox" checked={!!filters.conflicts} onChange={(e) => setFilter('conflicts', e.target.checked ? 'true' : '')} /> TAFE changed an edited field</label>
         <select value={filters.sort} onChange={(e) => setFilter('sort', e.target.value)} aria-label="Sort">
           <option value="updated">Recently updated</option>
           <option value="created">Recently created</option>
           <option value="inspection">Inspection date</option>
           <option value="code">Complaint ID</option>
         </select>
-        {filtersActive && <button className="link-btn" onClick={() => { setQuery(''); setFilters((f) => ({ ...f, q: '', category: '', plant: '', date_from: '', date_to: '' })) }}>Clear filters</button>}
+        {filtersActive && <button className="link-btn" onClick={() => { setQuery(''); setFilters((f) => ({ ...f, q: '', category: '', plant: '', date_from: '', date_to: '', source: '', needs_photos: '', conflicts: '' })) }}>Clear filters</button>}
       </div>
 
       {error && <div className="callout callout-reject" role="alert">{error} <button className="link-btn" onClick={load}>Retry</button></div>}
@@ -128,7 +134,8 @@ export default function Dashboard() {
         <div className="empty">
           {filtersActive || filters.status !== 'active'
             ? <p>No complaints match these filters.</p>
-            : <><p>No complaints yet. Create the first one to show it on the factory display.</p>
+            : <><p>No complaints yet. Run the TAFE sync to bring in rejections automatically, or create one by hand.</p>
+                <Link to="/admin/sync" className="btn">Open TAFE sync</Link>
                 <Link to="/admin/complaints/new" className="btn btn-primary">New complaint</Link></>}
         </div>
       )}
@@ -147,18 +154,22 @@ export default function Dashboard() {
                 <tr key={r.id} onDoubleClick={() => navigate(`/admin/complaints/${r.id}`)}>
                   <td data-label="Complaint">
                     <Link to={`/admin/complaints/${r.id}`} className="code-link">{r.complaint_code}</Link>
-                    <div className="muted small">{r.complaint_type === 'multiple' ? 'Multiple-Part' : 'Single-Part'}</div>
+                    {r.source === 'tafe'
+                      ? <div className="small"><span className="pill pill-neutral tafe-pill" title={r.notification_type_label || ''}>TAFE {r.notification_no}{r.tips_level ? ` · TIPS ${r.tips_level}` : ''}</span></div>
+                      : <div className="muted small">{r.complaint_type === 'multiple' ? 'Multiple-Part' : 'Single-Part'}</div>}
+                    {r.tafe_conflicts > 0 && <div><span className="pill pill-amber">TAFE changed {r.tafe_conflicts} edited field{r.tafe_conflicts === 1 ? '' : 's'}</span></div>}
                   </td>
                   <td data-label="Plant">{r.plant ? <span className="plant-tag">{r.plant}</span> : <span className="muted small">{r.legacy?.product_id ? `Product ID ${r.legacy.product_id}` : 'Not recorded'}</span>}</td>
                   <td data-label="Parts">
                     <div className="strong">{r.part_count} part{r.part_count === 1 ? '' : 's'}{r.quantity_rejected != null ? `, ${r.quantity_rejected} rejected` : ''}</div>
-                    <div className="muted small">{r.part_numbers.length ? r.part_numbers.slice(0, 3).join(', ') + (r.part_numbers.length > 3 ? ` +${r.part_numbers.length - 3}` : '') : (r.legacy?.part_name || 'No part number')}</div>
+                    <div className="muted small">{r.part_numbers.length ? r.part_numbers.slice(0, 3).join(', ') + (r.part_numbers.length > 3 ? ` +${r.part_numbers.length - 3}` : '') : (r.legacy?.part_name || 'No part number')}{r.source === 'tafe' && r.part_name ? ` · ${r.part_name}` : ''}</div>
                     {r.defect_categories.length > 0 && <div className="muted small">{r.defect_categories.join(', ')}</div>}
                   </td>
                   <td data-label="Inspected">{fmtDate(r.inspection_date) || <span className="muted">Not set</span>}</td>
                   <td data-label="Media">
                     <span className={`count-chip ${r.media.images ? 'is-pass' : ''}`} title="Photos">🖼 {r.media.images}</span>
                     <span className={`count-chip ${r.media.videos ? 'is-pass' : ''}`} title="Videos">▶ {r.media.videos}</span>
+                    {r.needs_photos && r.status !== 'archived' && <div><span className="pill pill-amber">Waiting for photos</span></div>}
                   </td>
                   <td data-label="Status"><div className="pill-stack"><StatusPill status={r.status} />{r.status !== 'published' && <><TranslationPill state={r.hindi_translation_state} lang="hi" /><TamilPill state={r.translation_state} /></>}</div></td>
                   <td className="row-actions">

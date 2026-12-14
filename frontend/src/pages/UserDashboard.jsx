@@ -56,7 +56,7 @@ export default function UserDashboard() {
     const term = q.trim().toLowerCase()
     let list = (complaints || []).filter((c) => !category || categoriesOf(c).includes(category))
     if (term) {
-      list = list.filter((c) => [c.complaint_code, c.plant, c.material, c.legacy.part_name, c.legacy.product_id, c.legacy.machine_number,
+      list = list.filter((c) => [c.complaint_code, c.notification_no, c.plant, c.material, c.legacy.part_name, c.legacy.product_id, c.legacy.machine_number,
         c.legacy.batch_number, c.legacy.drawing_number, c.legacy.customer_name,
         ...c.parts.flatMap((p) => [p.part_number, p.defect_category, p.description])].some((v) => (v || '').toLowerCase().includes(term)))
     }
@@ -71,7 +71,7 @@ export default function UserDashboard() {
   return (
     <div className="u-page">
       <header className="u-bar">
-        <span className="u-brand"><Logo /><span className="wordmark-name">Defect Display</span></span>
+        <span className="u-brand"><Logo /><span className="wordmark-name">Rejection Hub</span></span>
         <span className={`u-conn ${!online ? 'is-off' : live ? 'is-live' : ''}`} role="status" aria-live="polite">
           <span className="u-conn-dot" aria-hidden="true" />
           {!online ? 'Offline, showing the last update' : live ? 'Live' : 'Updating automatically'}

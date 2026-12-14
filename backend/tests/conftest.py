@@ -72,6 +72,7 @@ os.environ.update({
     # Supabase tests install an in-memory stand-in bucket instead of the real project.
     "MEDIA_STORAGE": "local", "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "",
     "DATABASE_SSL": "auto",
+    "TAFE_SCHEDULER": "false", "TAFE_USER": "", "TAFE_PASS": "", "CRON_SECRET": "",
 })
 
 

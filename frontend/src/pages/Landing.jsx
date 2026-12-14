@@ -17,7 +17,7 @@ export default function Landing() {
   return (
     <main className="landing">
       <nav className="landing-nav">
-        <span className="wordmark"><Logo /><span className="wordmark-name">Defect Display</span></span>
+        <span className="wordmark"><Logo /><span className="wordmark-name">Rejection Hub</span></span>
         <span className="nav-links">
           <Link to="/user" className="nav-link">User dashboard</Link>
           <Link to="/admin" className="nav-link">Admin dashboard</Link>
@@ -27,8 +27,8 @@ export default function Landing() {
       <section className="landing-hero">
         <h1>Every defect, understood on the floor.</h1>
         <p className="landing-sub">
-          Customer complaints with photos marked correct or defective, explained in Hindi and Tamil,
-          on every screen in the plant.
+          TAFE rejections read automatically every day, explained in Hindi and Tamil with photos marked
+          correct or defective, on every screen in the plant.
         </p>
         <nav className="choice" aria-label="Choose a dashboard">
           <Link to="/user" className="choice-card">
@@ -38,7 +38,7 @@ export default function Landing() {
           </Link>
           <Link to="/admin" className="choice-card is-admin">
             <span className="choice-title">Admin dashboard</span>
-            <span className="choice-text">Create, approve and publish complaints. Sign-in required.</span>
+            <span className="choice-text">TAFE sync, photos, root causes, analytics and publishing. Sign-in required.</span>
             <span className="choice-go" aria-hidden="true">Sign in</span>
           </Link>
         </nav>

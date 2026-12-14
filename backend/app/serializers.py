@@ -1,5 +1,7 @@
 """Convert ORM objects to API JSON. Never includes secrets or password hashes."""
 from .models import Complaint, ComplaintPhoto, DefectivePart, MediaAttachment
+from .services.reference import notification_type_label
+from .services.tafe_complaints import conflicts as tafe_conflicts, tafe_info
 from .services.lifecycle import (
     approved_translation, current_for, overall_state, publish_blockers, text_of, translation_state,
 )
@@ -81,6 +83,10 @@ def complaint_summary(c: Complaint) -> dict:
         "status": c.status_code, "status_label": c.status.label if c.status else c.status_code,
         "translation_state": overall_state(c, "ta"), "hindi_translation_state": overall_state(c, "hi"),
         "publishable": not publish_blockers(c),
+        "source": c.source, "notification_no": c.notification_no, "notification_type": c.notification_type,
+        "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
+        "part_name": c.part_name, "needs_photos": not any(m.media_type == "image" for m in c.media),
+        "tafe_conflicts": len(tafe_conflicts(c)),
         "published_at": iso(c.published_at), "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
     }
 
@@ -98,6 +104,8 @@ def complaint_detail(c: Complaint) -> dict:
         "archived_at": iso(c.archived_at), "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
         "translation_state": overall_state(c, "ta"), "hindi_translation_state": overall_state(c, "hi"),
         "publish_blockers": publish_blockers(c),
+        "source": c.source, "part_name": c.part_name, "batch_number": c.batch_number,
+        "tafe": tafe_info(c, c.tafe_notification),
     }
 
 
@@ -124,4 +132,6 @@ def display_json(c: Complaint) -> dict:
         "legacy": legacy_json(c), "parts": parts,
         "general_media": [media_json(m) for m in c.media_for(None)],
         "published_at": iso(c.published_at), "updated_at": iso(c.updated_at),
+        "source": c.source, "notification_no": c.notification_no,
+        "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
     }

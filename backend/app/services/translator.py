@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 import anthropic
 
-from ..config import get_settings
+from ..config import get_settings, on_vercel
 from ..models import Complaint, DefectivePart
 
 log = logging.getLogger("translator")
@@ -179,11 +179,23 @@ def _no_credit(reason: str) -> bool:
 def translate_part(c: Complaint, part: DefectivePart, language: str = "ta") -> TranslationResult:
     """One Claude call per defective part. language: "ta" (Tamil) or "hi" (Hindi)."""
     s = get_settings()
+    resp = create_message(PROMPTS[language], build_user_message(c, part, language))
+    return _finish_translation(resp, c, part, language)
+
+
+def create_message(system: str, user: str, max_tokens: int | None = None, timeout: float | None = None):
+    """One Claude call with the app's settings and error handling. Raises TranslationError with a clear message.
+    `timeout`: a longer limit for big answers (kept inside the hosting time limit)."""
+    s = get_settings()
     client = _client()
-    args = dict(model=s.anthropic_model, max_tokens=s.anthropic_max_tokens, system=PROMPTS[language],
-                messages=[{"role": "user", "content": build_user_message(c, part, language)}])
+    if timeout:
+        per_try, retries = s.ai_limits()
+        cap = max(per_try, (s.function_max_seconds - 20.0) / (retries + 1)) if on_vercel() else timeout
+        client = client.with_options(timeout=min(timeout, cap))
+    args = dict(model=s.anthropic_model, max_tokens=max_tokens or s.anthropic_max_tokens, system=system,
+                messages=[{"role": "user", "content": user}])
     try:
-        resp = client.messages.create(**args)
+        return client.messages.create(**args)
     except anthropic.AuthenticationError:
         raise TranslationError("invalid_api_key",
                                "Anthropic rejected the API key. Check ANTHROPIC_API_KEY in backend/.env.", 502)
@@ -227,6 +239,13 @@ def translate_part(c: Complaint, part: DefectivePart, language: str = "ta") -> T
                                    502, retryable=True)
         raise TranslationError("bad_request", f"Anthropic returned an error ({e.status_code}): {reason[:300]}", 502)
 
+
+def reply_text(resp) -> str:
+    return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+
+
+def _finish_translation(resp, c: Complaint, part: DefectivePart, language: str) -> TranslationResult:
+    s = get_settings()
     text = tidy("".join(b.text for b in resp.content if getattr(b, "type", "") == "text"))
     warnings = check_output(text, c, part, language)  # raises for an empty / wrong-script reply
     if resp.stop_reason == "max_tokens" or not looks_complete(text):
