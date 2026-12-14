@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import Logo from '../components/Logo'
 import Slide from './Slide'
 import useFeed from './useFeed'
 import { EMBED, SLIDE_SECONDS, SPEED, TvContext } from './tv'
@@ -139,10 +140,7 @@ function Footer({ index, total, go, playing, online, live }) {
 function Empty({ ready, online }) {
   return (
     <div className="tv-empty fade-in">
-      <svg width="120" height="120" viewBox="0 0 32 32" aria-hidden="true">
-        <path d="M7 16.5l3.2 3.2L16 13" stroke="#2FC266" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M19 12l6 6M25 12l-6 6" stroke="#FF4D40" strokeWidth="2.2" strokeLinecap="round" />
-      </svg>
+      <Logo />
       <h1>{ready ? 'No active quality alerts' : online ? 'Connecting to the server' : 'Cannot reach the server'}</h1>
       <p>{ready ? 'Published customer complaints appear here automatically.' : 'The display will start as soon as the connection is back.'}</p>
     </div>

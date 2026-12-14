@@ -14,7 +14,13 @@
 .tv-body { flex: 1 1 0; min-height: 0; margin-top: 14px; }
 
 /* Header */
-.tv-header { padding-bottom: 10px; border-bottom: 2px solid var(--graphite-line); }
+.tv-header { display: flex; align-items: center; padding-bottom: 10px; border-bottom: 2px solid var(--graphite-line); }
+.tv-header-info { flex: 1; min-width: 0; }
+/* Company logo, top left on every screen (the empty screen has no header, so it is placed at the same spot) */
+.tv-stage .logo { padding: 7px 11px; border-radius: 8px; }
+.tv-stage .logo img { height: 49px; }
+.tv-header .logo { margin-right: 26px; }
+.tv-empty .logo { position: absolute; left: 32px; top: 37px; }
 .tv-title { display: flex; align-items: center; }
 .tv-title > * + * { margin-left: 18px; }
 .tv-title h1 { flex: 1; min-width: 0; margin-top: 0; margin-bottom: 0; font-size: 58px; line-height: 1.05; font-weight: 700; letter-spacing: -0.02em; color: #fff; overflow-wrap: anywhere; }

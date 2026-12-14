@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import FitText from './FitText'
 import Gallery from './Gallery'
+import Logo from '../components/Logo'
 import { useCycle, useTv } from './tv'
 
 // ONE complaint = ONE slide: the header, every defective part, every photo and video, and English, Hindi and Tamil
@@ -90,13 +91,16 @@ function Header({ c }) {
   const title = c.plant || l.part_name || 'Quality alert'
   return (
     <header className="tv-header">
-      <div className="tv-title">
-        {c.plant && <span className="tv-plantlabel">PLANT</span>}
-        <h1 className={title.length > 24 ? 'is-long' : ''}>{title}</h1>
-        <span className="tv-type">{c.complaint_type === 'multiple' || c.parts.length > 1 ? `MULTIPLE-PART: ${c.parts.length} DEFECTIVE ${c.parts.length === 1 ? 'PART' : 'PARTS'}` : 'SINGLE-PART'}</span>
-        <span className="tv-code">{c.complaint_code}</span>
+      <Logo />
+      <div className="tv-header-info">
+        <div className="tv-title">
+          {c.plant && <span className="tv-plantlabel">PLANT</span>}
+          <h1 className={title.length > 24 ? 'is-long' : ''}>{title}</h1>
+          <span className="tv-type">{c.complaint_type === 'multiple' || c.parts.length > 1 ? `MULTIPLE-PART: ${c.parts.length} DEFECTIVE ${c.parts.length === 1 ? 'PART' : 'PARTS'}` : 'SINGLE-PART'}</span>
+          <span className="tv-code">{c.complaint_code}</span>
+        </div>
+        <dl className="tv-meta">{meta.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>)}</dl>
       </div>
-      <dl className="tv-meta">{meta.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>)}</dl>
     </header>
   )
 }
