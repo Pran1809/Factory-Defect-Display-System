@@ -35,8 +35,9 @@ Answer with JSON only: {{"defect": "...", "impact": "...", "category": "..."}}""
 TV_CHARS = 180  # about 2 lines of English on the TV
 
 # Sentences about the AI's own sources, not about the part: never shown to workers
-META = re.compile(r"\b(record|records|history|historical|data|document|documents|process steps|no earlier|"
-                  r"no previous|not given|not available|no information|confidence|unclear pattern|pattern)\b", re.I)
+META = re.compile(r"\b(on record|records? show|no (?:earlier|previous|past|clear)|history|historical|data|"
+                  r"documents?|process steps (?:are|were)|not given|not available|no information|confidence|"
+                  r"no clear pattern)\b", re.I)
 
 
 def sentences(text: str) -> list[str]:
@@ -46,7 +47,7 @@ def sentences(text: str) -> list[str]:
 def two_lines(main: str, extra: str = "", limit: int = TV_CHARS) -> str:
     """Main sentence (always kept), then the extra sentence only if it is about the part and everything still fits
     in about 2 TV lines."""
-    main = main.strip()
+    main = (main or "").strip()
     if main and main[-1] not in ".!?":
         main += "."
     out = main
@@ -57,7 +58,7 @@ def two_lines(main: str, extra: str = "", limit: int = TV_CHARS) -> str:
             sent += "."
         if len(out) + 1 + len(sent) > limit:
             break
-        out = f"{out} {sent}"
+        out = f"{out} {sent}".strip()
     return out
 
 
@@ -113,9 +114,15 @@ def tidy_defect(original: str, part_desc: str | None = None, part_number: str | 
     cat = data.get("category") if data.get("category") in CATEGORIES else None
     model = getattr(resp, "model", None)
     warnings = []
-    lost = [n for n in NUMBER.findall(original) if n not in desc]
-    ids = [w for w in re.findall(r"\b[0-9A-Z]{6,}\b", original) if any(ch.isdigit() for ch in w)]
-    lost += [w for w in ids if w not in desc and w not in lost]
+    # whole numbers and codes must be kept: "15" is NOT kept when the AI wrote "115"
+    have = _numbers(desc)
+    lost = [n for n in dict.fromkeys(NUMBER.findall(original)) if n not in have]
+    words = set(re.findall(r"\b[0-9A-Za-z]+\b", desc.upper()))
+    ids = [w for w in re.findall(r"\b[0-9A-Z]{6,}\b", original.upper()) if any(ch.isdigit() for ch in w)]
+    lost += [w for w in ids if w not in words and w not in lost]
+    new = _numbers(desc) - _numbers(original)
+    if new and not lost:
+        lost = [f"added {n}" for n in sorted(new)[:4]]
     if not desc or lost:
         warnings.append("AI changed or dropped " + (", ".join(lost[:4]) if lost else "the text")
                         + ", so the TAFE text is used as it is.")

@@ -6,7 +6,6 @@ import MediaManager, { DEFAULT_LIMITS } from '../components/MediaManager'
 import { ConfirmDialog } from '../components/Modal'
 import PartCard from '../components/PartCard'
 import PreviewModal from '../components/PreviewModal'
-import RootCausePanel from '../components/RootCausePanel'
 import TafePanel from '../components/TafePanel'
 import { StatusPill, TamilPill, TranslationPill } from '../components/Status'
 import { useToast } from '../components/Toast'
@@ -444,10 +443,6 @@ export default function ComplaintEditor() {
                     onDetail={(d) => { if (!isNew) applyDetail(d) }} />
                 </section>
               )}
-
-              {!isNew && detail.parts.map((sp, i) => (
-                <RootCausePanel key={sp.id} part={sp} index={i + 1} multiple={detail.parts.length > 1} />
-              ))}
 
               <div className="save-bar">
                 {anyDirty && <span className="muted small">You have unsaved changes.</span>}

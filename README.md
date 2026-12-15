@@ -1,7 +1,7 @@
 # Defect Display → Rejection Hub
 
-> **Branch `rejection-hub`:** rejections are now read from TAFE Channel automatically every day, with field locks,
-> history analytics and AI root-cause suggestions. See **[REJECTION-HUB.md](REJECTION-HUB.md)**. Everything below
+> **Branch `rejection-hub`:** rejections are now read from TAFE Channel automatically every day, with field locks
+> and history analytics. See **[REJECTION-HUB.md](REJECTION-HUB.md)**. Everything below
 > still applies.
 
 Manufacturing defect management with a Smart TV display. Supervisors enter customer complaints about one or more defective parts, with photos and videos. If they want, they generate Hindi and Tamil explanations with Claude, then review and approve them. Once a complaint is published, every factory screen on the network shows it automatically.

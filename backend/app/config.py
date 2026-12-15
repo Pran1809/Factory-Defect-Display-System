@@ -130,7 +130,6 @@ class Settings(BaseSettings):
     auto_translate: bool = True             # write Hindi and Tamil automatically whenever the English is saved
     auto_approve_translations: bool = True  # ...and approve them when they pass every check (else a person approves)
     ai_estimate_description: bool = True    # TAFE gave no defect text: AI writes a probable one from the history
-    tafe_auto_root_cause: bool = True       # after a sync: an AI root-cause suggestion for each new TAFE complaint
     tafe_auto_ai: bool = True               # during sync: tidy the English, pick a category, draft Hindi and Tamil
     cron_secret: str | None = None          # Vercel Cron sends it as "Authorization: Bearer <CRON_SECRET>"
 

@@ -1,4 +1,4 @@
-"""Read Process Flow Diagrams (PFD) and Control Plans from Excel into rows the root-cause AI can cite.
+"""Read Process Flow Diagrams (PFD) and Control Plans from Excel into rows the AI can read.
 
 The layouts differ between files, so columns are found by their HEADER TEXT (for example 'Oper No', 'Reaction plan'),
 and merged cells (a value written once for several rows) are carried down to the rows below.
@@ -7,12 +7,26 @@ import io
 import re
 
 from openpyxl import load_workbook
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import ProcessDocument
 
 PART_NO = re.compile(r"\b\d{4}[A-Z][0-9A-Z]{5,7}\b")
 
 
 class DocProblem(ValueError):
     pass
+
+
+def documents_for(db: Session, part_number: str | None) -> tuple[list[ProcessDocument], bool]:
+    """(documents of this part, False), or (the generic '*' documents, True) when the part has none."""
+    docs = db.execute(select(ProcessDocument)).scalars().all()
+    pn = (part_number or "").strip().upper()
+    mine = [d for d in docs if pn and pn in {x.strip().upper() for x in d.applies_to.split(",")}]
+    if mine:
+        return mine, False
+    return [d for d in docs if d.applies_to.strip() == "*"], True
 
 
 def _t(v) -> str:

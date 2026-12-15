@@ -457,52 +457,7 @@ def _unit_ai(db, stats, note, deadline) -> bool:
             note(f"{c.complaint_code}: {w}")
     if waiting:
         note(f"AI: {len(waiting)} complaint(s) tidied and translated")
-    if get_settings().tafe_auto_root_cause:
-        made = 0
-        for c in rows:
-            if not needs_root_cause(db, c):
-                continue
-            if deadline is not None and deadline - time.monotonic() < 120:
-                return False
-            ok, msg = draft_root_cause(db, c)
-            db.commit()
-            made += ok
-            if msg:
-                note(f"{c.complaint_code}: {msg}")
-        if made:
-            stats["root_causes"] = stats.get("root_causes", 0) + made
-            note(f"AI: {made} root-cause suggestion(s) drafted")
     return True
-
-
-def needs_root_cause(db: Session, c: Complaint) -> bool:
-    """A TAFE complaint still in draft, with a real description, that never had a root-cause suggestion."""
-    from ..models import RootCauseDraft
-    vals = jload(c.tafe_values, {})
-    if vals.get("_rca_tried") or c.status_code == "archived" or not c.parts:
-        return False
-    if (c.parts[0].description or "").startswith("[Waiting"):
-        return False
-    return not db.execute(select(RootCauseDraft.id).where(RootCauseDraft.complaint_id == c.id).limit(1)).first()
-
-
-def draft_root_cause(db: Session, c: Complaint) -> tuple[bool, str | None]:
-    from ..models import RootCauseDraft
-    from .root_cause import generate
-    from .translator import TranslationError
-    vals = jload(c.tafe_values, {})
-    vals["_rca_tried"] = True
-    c.tafe_values = jdump(vals)
-    part = c.parts[0]
-    try:
-        content, evidence, model = generate(db, c, part)
-    except (TranslationError, ValueError) as e:
-        return False, f"root-cause suggestion not made ({getattr(e, 'message', str(e))})"
-    db.add(RootCauseDraft(complaint_id=c.id, part_id=part.id, content=jdump(content), evidence=jdump(evidence),
-                          model_name=model))
-    from .lifecycle import record_event
-    record_event(db, c, "root_cause_drafted", None, note="AI root-cause suggestion made automatically after the TAFE sync")
-    return True, None
 
 
 def run_json(run: SyncRun) -> dict:

@@ -109,7 +109,7 @@ def test_vercel_ai_worst_case_fits_in_the_function_limit(vercel, max_seconds, ti
 
 
 def test_vercel_default_gives_one_retry_inside_300_seconds(vercel):
-    # vercel.json maxDuration is 300 s (the TAFE sync and the root-cause AI need it): one retry, full 60 s attempts
+    # vercel.json maxDuration is 300 s (the TAFE sync needs it): one retry, full 60 s attempts
     t, r = fresh().ai_limits()
     assert r == 1 and t == pytest.approx(60.0)
 

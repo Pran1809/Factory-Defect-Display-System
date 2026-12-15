@@ -38,7 +38,7 @@ export default function Landing() {
           </Link>
           <Link to="/admin" className="choice-card is-admin">
             <span className="choice-title">Admin dashboard</span>
-            <span className="choice-text">TAFE sync, photos, root causes, analytics and publishing. Sign-in required.</span>
+            <span className="choice-text">TAFE sync, photos, analytics and publishing. Sign-in required.</span>
             <span className="choice-go" aria-hidden="true">Sign in</span>
           </Link>
         </nav>

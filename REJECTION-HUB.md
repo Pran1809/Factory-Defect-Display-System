@@ -9,7 +9,7 @@ still works: the TV display, the public dashboard, Hindi and Tamil, and photos m
 | `/admin` → **Complaints** | Every complaint. New ones from TAFE arrive as **drafts**, marked *Waiting for photos*. Filters: *From TAFE Channel*, *Waiting for photos*, *TAFE changed an edited field* |
 | `/admin` → **TAFE sync** | The schedule, **Sync now**, re-sync of any date range, and the log of every sync |
 | `/admin` → **Analytics** | Import the Customer Complaint Register (Excel). Complaints per month, Pareto by defect category, repeat alerts, top parts, by plant |
-| `/admin` → **Process documents** | Upload PFDs and Control Plans (Excel). The AI root-cause suggestion reads them |
+| `/admin` → **Process documents** | Upload PFDs and Control Plans (Excel). The AI reads their process steps when TAFE gives no defect text |
 | `/display`, `/user` | The TV display and the public dashboard, as in PPP (they now also show the TAFE notification number and type) |
 
 ---
@@ -51,7 +51,7 @@ backend\.venv\Scripts\python.exe scripts\tafe_sync.py --from 01/01/2023
 ```
 
 Only notifications from the last `TAFE_COMPLAINT_DAYS` days become new complaints. Older ones are stored as
-**history**: their root causes and CAPAs are what the AI learns from.
+**history**, used for repeat warnings and probable defect descriptions.
 
 ## 2. Editing and field locks
 
@@ -81,32 +81,10 @@ be published at once.
   text. (Checked on the live portal on 14/12/2026: TAFE had a description for 13 out of 13 notifications.) The
   portal's View Details is a normal POST with `__fc=<row>:hiddenCommand` and `keyid=TAFETR...`, then a 303 to
   `/DICAReportDetailsPortlet`.
-- **Automatic root-cause suggestion:** after each sync, every new TAFE complaint gets one AI root-cause draft. It
-  is built from the PFD / Control Plan, similar past TAFE cases and the register history, and appears in the
-  complaint editor for review. Turn it off with `TAFE_AUTO_ROOT_CAUSE=false`.
 - **Repeat warning:** each complaint shows how many earlier complaints its part had in 6 and 12 months, counted
   over the register plus TAFE. The editor shows it as a red pill, and the TV shows "Repeat: N earlier in 6 months".
 
-## 3. Root-cause suggestion (AI)
-
-In the complaint editor, **Suggest root cause with AI** first looks up three kinds of evidence:
-- the part's **PFD and Control Plan** rows (or documents marked `*` = generic, if the part has none);
-- **similar past TAFE cases** with the root cause and CAPA your team entered;
-- the part's **earlier complaints** from the register.
-
-Claude then drafts the occurrence, escape and system root causes, the process steps to check, the 5-why,
-containment, corrective and preventive actions, and how to verify. It cites op numbers and specs only from the
-documents, calls causes "possible / likely", and lists missing information.
-
-You edit, then **Save and accept** or **Discard**. **Copy for TAFE** puts the text on the clipboard. **Nothing is ever
-sent to TAFE by the app.**
-
-The suggestions improve when:
-1. the **PFD and Control Plan of the most-rejected parts** are uploaded (see Analytics → *Parts with the most
-   complaints*);
-2. past years are synced once with `scripts\tafe_sync.py --from ...`, so the AI sees your team's real root causes.
-
-## 4. Settings (backend\.env on the PC, Environment Variables on Vercel)
+## 3. Settings (backend\.env on the PC, Environment Variables on Vercel)
 
 Everything from PPP stays the same. New:
 
@@ -123,7 +101,7 @@ Everything from PPP stays the same. New:
 | `TAFE_URL`, `TAFE_COMPANY`, `TAFE_VENDOR` | TAFE defaults | Only if TAFE changes them |
 | `FUNCTION_MAX_SECONDS` | `300` | Must match `maxDuration` in `vercel.json` |
 
-## 5. Deploying on Vercel (a new, separate project)
+## 4. Deploying on Vercel (a new, separate project)
 
 Follow `DEPLOY-VERCEL.md`, with these differences:
 
@@ -149,7 +127,7 @@ Follow `DEPLOY-VERCEL.md`, with these differences:
 7. **Sync now on Vercel:** each call works up to about 4 minutes. The page keeps calling until the sync is finished,
    so keep it open. On the PC one call works 2 minutes and the page continues the same way.
 
-## 6. Developer notes
+## 5. Developer notes
 
 - **Code:**
   - `backend/app/services/tafe/`: the reader. `jsf.py` parses pages, `client.py` handles sign-in, cookies,
@@ -157,7 +135,7 @@ Follow `DEPLOY-VERCEL.md`, with these differences:
   - `services/tafe_sync.py`: runs in resumable steps.
   - `services/tafe_complaints.py`: notification → complaint, locks, conflicts.
   - `services/history_import.py`, `routers/analytics.py`.
-  - `services/process_docs.py`, `services/root_cause.py`, `routers/process_docs.py`.
+  - `services/process_docs.py`, `routers/process_docs.py`.
   - `routers/sync.py`: includes `/api/cron/tafe-sync`.
 - **Tests:** `tests/test_rejection_hub.py` runs the whole sync against `tests/fake_tafe.py`, a stand-in built from
   `TAFE_Channel_Rejection_Pages_Report.txt` with the same form ids, AJAX replies, popups and session expiry.

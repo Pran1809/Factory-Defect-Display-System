@@ -31,7 +31,7 @@ export default function Login() {
   return (
     <main className="auth-page">
       <form className="auth-card" onSubmit={submit} noValidate>
-        <Link to="/" className="wordmark"><Logo /><span className="wordmark-name">Defect Display</span></Link>
+        <Link to="/" className="wordmark"><Logo /><span className="wordmark-name">Rejection Hub</span></Link>
         <h1>Administrator sign in</h1>
         <label className="field">
           <span>Username</span>

@@ -1,5 +1,5 @@
 """Rejection Hub: TAFE sync (against a stand-in TAFE Channel), field locks, history import, analytics,
-process documents and AI root-cause drafts."""
+and process documents."""
 import io
 import json
 import os
@@ -259,7 +259,7 @@ def test_history_import_and_analytics(admin, tafe):
     assert bad.status_code == 400
 
 
-# ---------------------------------------------------------------- Phase 3: documents + root cause
+# ---------------------------------------------------------------- Phase 3: process documents
 
 def pfd_xlsx() -> bytes:
     wb = Workbook()
@@ -287,7 +287,7 @@ def pfd_xlsx() -> bytes:
     return buf.getvalue()
 
 
-def test_process_docs_and_root_cause_draft(admin, tafe, fake_anthropic):
+def test_process_docs(admin, tafe):
     files = {"file": ("pfd-cp.xlsx", pfd_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
     r = admin.post("/api/admin/process-docs", files=files, headers=H)
     assert r.status_code == 201, r.text
@@ -296,35 +296,6 @@ def test_process_docs_and_root_cause_draft(admin, tafe, fake_anthropic):
     assert all(d["applies_to"] == "1826A12301" for d in docs)
     cp = admin.get(f"/api/admin/process-docs/{[d for d in docs if d['doc_type'] == 'control_plan'][0]['id']}", headers=H).json()
     assert any("Weld angle" in row["text"] and row.get("op") == "90" for row in cp["rows"])   # op carried down
-
-    fake, _ = fake_anthropic
-    fake.mode = "ok"
-    fake.requests.clear()
-    fake.reply = "```json\n" + json.dumps({
-        "occurrence_root_cause": "Possible: weld angle out of 90 ± 2 deg at op 90",
-        "escape_root_cause": "Set-up approval only at new setting", "system_root_cause": "No hourly angle check",
-        "process_steps": [{"op": "90", "operation": "MIG welding", "why": "angle", "control_plan_check": "Set-up approval"}],
-        "five_why": ["Angle wrong", "Fixture worn"], "containment": ["Sort stock"], "corrective_actions": ["Replace locator"],
-        "preventive_actions": ["Hourly angle check"], "verification": "Check 50 parts", "confidence": "medium",
-        "confidence_reason": "Matches a past case", "missing_information": [], "references": ["Control Plan op 90"]}) + "\n```"
-    d = _complaint(admin, "220013456")
-    pid = d["parts"][0]["id"]
-    info = admin.get(f"/api/admin/parts/{pid}/root-cause", headers=H).json()
-    assert info["documents"] and not info["generic_documents"]
-    r = admin.post(f"/api/admin/parts/{pid}/root-cause/generate", headers=H)
-    assert r.status_code == 200, r.text
-    draft = r.json()
-    assert draft["content"]["occurrence_root_cause"].startswith("Possible")
-    assert draft["evidence"]["doc_rows"] >= 4 and "6000310814" in draft["evidence"]["cases"]
-    prompt = fake.requests[-1]["body"]["messages"][0]["content"]
-    assert "Free from blow holes" in prompt and "Fixture locator worn at op 90" in prompt
-    edited = {**draft["content"], "system_root_cause": "No hourly weld-angle check in the control plan"}
-    r = admin.put(f"/api/admin/root-cause/{draft['id']}", json={"content": edited}, headers=H)
-    assert r.json()["content"]["system_root_cause"].startswith("No hourly")
-    r = admin.post(f"/api/admin/root-cause/{draft['id']}/accept", headers=H)
-    assert r.json()["status"] == "accepted"
-    hist = admin.get(f"/api/admin/complaints/{d['id']}/history", headers=H).json()
-    assert any(e["action"] == "root_cause_accepted" for e in hist)
 
 
 def test_repeat_warning_and_tips2_description(admin, tafe):
@@ -335,24 +306,6 @@ def test_repeat_warning_and_tips2_description(admin, tafe):
     assert d["repeat"]["count_6m"] >= 3 and "Leak" in d["repeat"]["categories"]
     feed = admin.get("/api/public/display").json()
     assert all("repeat" in x for x in (feed.get("complaints") or feed.get("items") or []))
-
-
-def test_automatic_root_cause_after_sync(admin, tafe, fake_anthropic):
-    import json as _json
-    from app.db import SessionLocal
-    from app.models import Complaint, RootCauseDraft
-    from app.services.tafe_sync import draft_root_cause, needs_root_cause
-    fake, _ = fake_anthropic
-    fake.mode = "ok"
-    fake.reply = _json.dumps({"occurrence_root_cause": "Possible: thread damage at op 30", "confidence": "low"})
-    d = _complaint(admin, "6000320003")
-    with SessionLocal() as db:
-        c = db.get(Complaint, d["id"])
-        assert needs_root_cause(db, c)
-        ok, msg = draft_root_cause(db, c)
-        db.commit()
-        assert ok and not needs_root_cause(db, c)   # made once, never repeated
-        assert db.query(RootCauseDraft).filter_by(complaint_id=c.id).count() == 1
 
 
 def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic):
@@ -439,3 +392,23 @@ def test_description_fits_two_tv_lines_and_invented_numbers_are_dropped(admin, t
                      "There are no earlier complaints on record. Oil leaks on the tractor.") == \
         "Probable defect: Leak at the brazed joint. Oil leaks on the tractor."
     assert two_lines("Thread damage on M5", "x" * 300) == "Thread damage on M5."
+
+
+def test_ai_cannot_change_or_add_numbers(monkeypatch):
+    """15 pcs must not become 115 pcs on the TV; a number TAFE never gave must not appear."""
+    import app.services.ai_assist as a
+    monkeypatch.setattr(a, "ai_status", lambda: {"available": True})
+    monkeypatch.setattr(a, "create_message", lambda *x, **k: None)
+
+    def run(orig, reply):
+        monkeypatch.setattr(a, "reply_text", lambda resp: json.dumps(reply))
+        r = a.tidy_defect(orig)
+        return r.description, r.used_ai
+
+    assert run("15 pcs leak", {"defect": "115 pcs leak", "category": "Leak"}) == ("15 pcs leak", False)
+    assert run("part 6000309099 bend", {"defect": "Part 60003090990 bend"})[1] is False
+    assert run("leak at joint", {"defect": "Leak at joint, 3 pcs"})[1] is False
+    assert run("thread M10x1.25 damage", {"defect": "Thread M10x1.25 is damaged"}) == ("Thread M10x1.25 is damaged.", True)
+    # a real sentence about the part is kept even when it uses a word like "pattern"
+    assert a.two_lines("Leak at joint", "The thread pattern is damaged.") == "Leak at joint. The thread pattern is damaged."
+    assert a.two_lines("", "Oil leaks.") == "Oil leaks."

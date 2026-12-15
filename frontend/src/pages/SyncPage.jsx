@@ -111,7 +111,7 @@ export default function SyncPage() {
             <button className="btn btn-primary btn-block" disabled={busy || !status.configured || status.busy} onClick={start}>
               {busy ? 'Syncing… keep this page open' : 'Sync now'}
             </button>
-            <p className="muted small side-note">Use a longer range to start over after a gap. For years of history (for the AI root-cause suggestions), run <code>scripts\tafe_sync.py --from 01/01/2023</code> on the factory PC.</p>
+            <p className="muted small side-note">Use a longer range to start over after a gap. For years of history (for repeat warnings and probable defect descriptions), run <code>scripts\tafe_sync.py --from 01/01/2023</code> on the factory PC.</p>
           </section>
         </div>
       )}
@@ -165,7 +165,7 @@ function RunCard({ run, live }) {
       <div className="progress"><span style={{ width: `${pct}%` }} /></div>
       <p className="small">
         {s.listed || 0} notifications listed, {s.details_read || 0} opened, {s.complaints_created || 0} complaints created,
-        {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.root_causes || 0} root causes suggested, {s.requests || 0} requests to TAFE.
+        {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.requests || 0} requests to TAFE.
       </p>
       {run.problems?.length > 0 && <ul className="checklist">{run.problems.map((p, i) => <li key={i}><strong>{p.unit}:</strong> {p.message}</li>)}</ul>}
       <pre className="log">{(run.log || []).join('\n')}</pre>

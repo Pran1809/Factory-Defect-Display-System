@@ -302,7 +302,7 @@ class PublicationEvent(Base):
 
 
 # ======================================================================================================
-# Rejection Hub: TAFE Channel sync, complaint history, process documents and AI root-cause drafts
+# Rejection Hub: TAFE Channel sync, complaint history, process documents
 # ======================================================================================================
 MANUAL, TAFE, = "manual", "tafe"  # complaint sources
 
@@ -410,7 +410,7 @@ class ProcessDocument(Base):
 
 
 class RootCauseDraft(Base):
-    """An AI root-cause suggestion for one defective part. Always reviewed by a person; never sent to TAFE."""
+    """Not used any more: the AI root-cause suggestion was removed. The table stays so old drafts are kept."""
     __tablename__ = "root_cause_drafts"
     __table_args__ = (Index("ix_rca_part", "part_id", "id"), MYSQL_ARGS)
 

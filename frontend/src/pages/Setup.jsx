@@ -33,7 +33,7 @@ export default function Setup() {
   return (
     <main className="auth-page">
       <form className="auth-card" onSubmit={submit} noValidate>
-        <span className="wordmark"><Logo /><span className="wordmark-name">Defect Display</span></span>
+        <span className="wordmark"><Logo /><span className="wordmark-name">Rejection Hub</span></span>
         <h1>{first ? 'Set your own password' : 'Change password'}</h1>
         {first && <p className="muted">The default password must be replaced before you can manage complaints.</p>}
         <label className="field"><span>Current password</span>
