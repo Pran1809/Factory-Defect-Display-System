@@ -75,9 +75,17 @@ export default function TafePanel({ detail, onDetail }) {
         {t.description_by_ai ? 'The defect description on the display is TAFE’s text tidied by AI (numbers and part numbers checked). ' : ''}
         Editing a field locks it: later syncs keep your value and tell you here if TAFE changes it.
       </p>
+      {t.description_estimated && (
+        <div className="callout callout-amber">
+          <strong>TAFE has not given the defect text for this notification yet.</strong> The description is the AI's
+          probable defect, written from this part's earlier complaints{t.estimate?.history ? ` (${t.estimate.history} on record)` : ''}
+          {t.estimate?.confidence ? `, ${t.estimate.confidence} confidence` : ''}.{t.estimate?.reason ? ` ${t.estimate.reason}` : ''}
+          {' '}It is replaced automatically when TAFE's text arrives. Check it before publishing.
+        </div>
+      )}
       {t.ai_warnings?.length > 0 && <ul className="checklist">{t.ai_warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
-      <button className="btn btn-sm" disabled={!!busy || !t.values['part.description']} onClick={() => act('ai', null, 'Tidied with AI; Hindi and Tamil drafted')}>
-        {busy === 'ainull' ? 'Working…' : 'Tidy with AI and draft Hindi / Tamil again'}
+      <button className="btn btn-sm" disabled={!!busy} onClick={() => act('ai', null, t.values['part.description'] ? 'Tidied with AI; Hindi and Tamil written' : 'Probable description written; Hindi and Tamil written')}>
+        {busy === 'ainull' ? 'Working…' : t.values['part.description'] ? 'Tidy with AI and write Hindi / Tamil again' : 'Write probable description from history'}
       </button>
       {n.details_error && <p className="field-error">Details could not be read from TAFE: {n.details_error}</p>}
 

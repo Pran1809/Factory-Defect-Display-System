@@ -55,6 +55,8 @@ const TYPES = [
   { value: 'multiple', title: 'Multiple-Part defects', text: 'One complaint about several defective parts. Each has its own details, media and explanations.' },
 ]
 
+const TRANSLATE_WAIT = 150000   // saving also writes Hindi and Tamil (10 to 40 seconds)
+
 export default function ComplaintEditor() {
   const { id } = useParams()
   const isNew = !id
@@ -175,6 +177,11 @@ export default function ComplaintEditor() {
     if (failures.length) toast(`${failures.length} file${failures.length === 1 ? ' was' : 's were'} not uploaded: ${failures.map((f) => f.name).slice(0, 3).join(', ')}. ${failures[0].message}`, 'error')
   }
 
+  /** Hindi / Tamil are written while saving; anything that needs a person is shown here. */
+  const showWarnings = (d) => {
+    if (d?.warnings?.length) toast(d.warnings.join(' '), 'warn')
+  }
+
   // ---- create
   const create = async () => {
     const a = validateCommon()
@@ -183,11 +190,12 @@ export default function ComplaintEditor() {
     setSaving('create')
     try {
       const d = await api('/api/admin/complaints', {
-        method: 'POST',
+        method: 'POST', timeout: TRANSLATE_WAIT,
         json: { ...commonPayload(common), parts: parts.map((p) => partPayload(p.form)) },
       })
       const failures = await flushMedia(d)
       toast(`${d.complaint_code} created.`)
+      showWarnings(d)
       reportFailures(failures)
       navigate(`/admin/complaints/${d.id}`, { replace: true })
     } catch (e) {
@@ -201,10 +209,11 @@ export default function ComplaintEditor() {
     if (!validateCommon()) return null
     try {
       const d = await api(`/api/admin/complaints/${id}`, {
-        method: 'PUT',
+        method: 'PUT', timeout: TRANSLATE_WAIT,
         json: commonPayload(common),
       })
       applyDetail(d)
+      showWarnings(d)
       return d
     } catch (e) {
       if (e.body?.fields) setCErrors(e.body.fields)
@@ -220,7 +229,8 @@ export default function ComplaintEditor() {
       let d
       if (p.id == null) {
         const known = new Set(detailRef.current.parts.map((x) => x.id))
-        d = await api(`/api/admin/complaints/${id}/parts`, { method: 'POST', json: partPayload(p.form) })
+        d = await api(`/api/admin/complaints/${id}/parts`, { method: 'POST', json: partPayload(p.form), timeout: TRANSLATE_WAIT })
+        showWarnings(d)
         const created = d.parts.find((x) => !known.has(x.id))
         patchPart(key, (q) => ({ ...q, id: created.id }))
         partsRef.current = partsRef.current.map((q) => (q.key === key ? { ...q, id: created.id } : q))
@@ -228,8 +238,9 @@ export default function ComplaintEditor() {
         const ref = mediaRefs.current[key]
         if (ref) reportFailures(await ref.flush(d.id, created.id))
       } else {
-        d = await api(`/api/admin/parts/${p.id}`, { method: 'PUT', json: partPayload(p.form) })
+        d = await api(`/api/admin/parts/${p.id}`, { method: 'PUT', json: partPayload(p.form), timeout: TRANSLATE_WAIT })
         applyDetail(d)
+        showWarnings(d)
         if (!quiet) toast(d.tamil_approval_revoked ? 'Part saved. Its explanations need approval again.' : 'Part saved', d.tamil_approval_revoked ? 'warn' : 'ok')
       }
       return d
@@ -330,6 +341,8 @@ export default function ComplaintEditor() {
           <div className="pill-row">
             {detail.plant && <span className="pill plant-pill">Plant {detail.plant}</span>}
             {detail.tafe && <span className="pill pill-neutral">TAFE {detail.tafe.notification_no}</span>}
+            {detail.tafe?.description_estimated && <span className="pill pill-amber" title="TAFE gave no defect text; the AI wrote the probable defect from history">AI-estimated description</span>}
+            {detail.repeat?.count_6m > 0 && <span className="pill pill-reject" title={`Part ${detail.repeat.part_number}: ${detail.repeat.count_12m} in 12 months, ${detail.repeat.total} on record${detail.repeat.categories.length ? '. Most common: ' + detail.repeat.categories.join(', ') : ''}`}>Repeat: {detail.repeat.count_6m} earlier in 6 months</span>}
             {detail.source === 'tafe' && !(detail.parts.some((p) => p.media.some((m) => m.media_type === 'image'))) && <span className="pill pill-amber">Waiting for photos</span>}
             <span className="pill pill-neutral">{detail.complaint_type === 'multiple' ? `Multiple-Part, ${detail.parts.length} parts` : 'Single-Part'}</span>
             <StatusPill status={detail.status} /><TamilPill state={tstate} /><TranslationPill state={hstate} lang="hi" />
@@ -439,9 +452,9 @@ export default function ComplaintEditor() {
               <div className="save-bar">
                 {anyDirty && <span className="muted small">You have unsaved changes.</span>}
                 {isNew
-                  ? <button className="btn btn-primary" onClick={create} disabled={saving === 'create'}>{saving === 'create' ? 'Creating…' : 'Create complaint'}</button>
+                  ? <button className="btn btn-primary" onClick={create} disabled={saving === 'create'}>{saving === 'create' ? 'Creating and writing Hindi / Tamil…' : 'Create complaint'}</button>
                   : <button className="btn btn-primary" onClick={saveAll} disabled={saving === 'all' || !(anyDirty || parts.some((p) => p.id == null))}>
-                      {saving === 'all' ? 'Saving…' : 'Save all changes'}
+                      {saving === 'all' ? 'Saving and writing Hindi / Tamil…' : 'Save all changes'}
                     </button>}
               </div>
             </>

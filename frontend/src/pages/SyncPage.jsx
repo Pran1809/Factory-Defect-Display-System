@@ -165,7 +165,7 @@ function RunCard({ run, live }) {
       <div className="progress"><span style={{ width: `${pct}%` }} /></div>
       <p className="small">
         {s.listed || 0} notifications listed, {s.details_read || 0} opened, {s.complaints_created || 0} complaints created,
-        {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.requests || 0} requests to TAFE.
+        {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.root_causes || 0} root causes suggested, {s.requests || 0} requests to TAFE.
       </p>
       {run.problems?.length > 0 && <ul className="checklist">{run.problems.map((p, i) => <li key={i}><strong>{p.unit}:</strong> {p.message}</li>)}</ul>}
       <pre className="log">{(run.log || []).join('\n')}</pre>

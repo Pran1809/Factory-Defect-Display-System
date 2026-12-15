@@ -27,6 +27,7 @@ class State:
         self.tips1 = []   # dicts: no, type, date, part, desc, qty, lot, uom, plant, rtype, status, defects, root
         self.tips2 = []
         self.page_size = 10
+        self.duplicate_first = False
 
 
 STATE = State()
@@ -76,7 +77,10 @@ def rows_for(level, fields):
     a, b = d(fields[f + ":dateInput123545__date"]), d(fields[f + ":dateInput__date"])
     plant = fields[f + ":htmlInputText4"]
     data = STATE.tips1 if level == "I" else STATE.tips2
-    return [n for n in data if a <= d(n["date"]) <= b and (plant == "ALL" or n["plant"] == plant)]
+    rows = [n for n in data if a <= d(n["date"]) <= b and (plant == "ALL" or n["plant"] == plant)]
+    if level == "I" and rows and STATE.duplicate_first:
+        rows = rows[:1] + rows   # like the real TAFE list: the same notification on two rows
+    return rows
 
 
 def table_html(level, rows, first, total):
@@ -98,7 +102,9 @@ def table_html(level, rows, first, total):
         else:
             key = "TAFETR" + n["no"] + datetime.strptime(n["date"], "%d/%m/%Y").strftime("%Y%m%d")
             rid = f"{t}:__row{key}"
-            link = f'<a id="{rid}:selectRowLink" href="javascript:CAF.model(x).setSelected(true)">View Details</a>'
+            link = (f'<a id="{rid}:selectRowLink" href="javascript:CAF.model(x).setSelected(true)">View Details</a>'
+                    f'<a id="{rid}:hiddenCommand" style="display:none" href="javascript:;CAF.model(&quot;{rid}:hiddenCommand&quot;)'
+                    f'.go({{\'keyid\':\'{key}\'}});"></a>')
         cells = "".join(f"<td>{vals[h]}</td>" for h in head[:-1]) + f"<td>{link}</td>"
         body.append(f'<tr id="{rid}">{cells}</tr>')
     ths = "".join(f'<th><a id="{t}:j_id{i}">{h}</a></th>' for i, h in enumerate(head))
@@ -234,10 +240,16 @@ class Handler(BaseHTTPRequestHandler):
             f = "jsfwmp11978:searchResultsForm" if level == "I" else "jsfwmp5318733:defaultForm"
             p = f.split(":")[0]
             src = fields.get(f"{p}:javax.faces.source", fc)
-            if level == "II" and fc.endswith(":selectRowLink"):
-                key = re.search(r"__rowTAFETR(\d+)", fc).group(1)
-                n = next((n for n in STATE.tips2 if key.startswith(n["no"])), None)
-                return self._send(tips2_report(n))
+            if level == "II" and fc.endswith(":hiddenCommand"):
+                key = fields.get("keyid", "")
+                assert fc.endswith(f"__row{key}:hiddenCommand"), "keyid must equal the row key"
+                self.send_response(303)
+                self.send_header("Location", f"/DICAReportDetailsPortlet?wmp_rt=render&keyid={key}&passPlantValue=1030")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if level == "II" and fc.endswith(":selectRowLink"):   # only selects the row on the live portal
+                return self._send(f"<html><body>{list_form('II')}<p>Logout</p></body></html>")
             if src.endswith(":link"):
                 n = next((n for n in STATE.tips1 if n["no"] == fields.get("notificationNo")), None)
                 assert n and fields.get("keyid") == "K" + n["no"], "wrong keyid"

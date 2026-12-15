@@ -17,7 +17,7 @@ export default function Dashboard() {
   const toast = useToast()
   const navigate = useNavigate()
   const [stats, setStats] = useState(null)
-  const [filters, setFilters] = useState({ status: 'active', q: '', category: '', plant: '', date_from: '', date_to: '', sort: 'updated', source: '', needs_photos: '', conflicts: '' })
+  const [filters, setFilters] = useState({ status: 'active', q: '', category: '', plant: '', date_from: '', date_to: '', sort: 'updated', source: '', needs_photos: '', conflicts: '', auto_approved: '' })
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
   const [data, setData] = useState(null)
@@ -78,7 +78,7 @@ export default function Dashboard() {
     }
   }
 
-  const filtersActive = filters.q || filters.category || filters.plant || filters.date_from || filters.date_to || filters.source || filters.needs_photos || filters.conflicts
+  const filtersActive = filters.q || filters.category || filters.plant || filters.date_from || filters.date_to || filters.source || filters.needs_photos || filters.conflicts || filters.auto_approved
   const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1
 
   return (
@@ -118,6 +118,7 @@ export default function Dashboard() {
           <option value="manual">Entered by hand</option>
         </select>
         <label className="check-filter"><input type="checkbox" checked={!!filters.needs_photos} onChange={(e) => setFilter('needs_photos', e.target.checked ? 'true' : '')} /> Waiting for photos</label>
+        <label className="check-filter" title="Hindi or Tamil was approved automatically. Glance through them once a day."><input type="checkbox" checked={!!filters.auto_approved} onChange={(e) => setFilter('auto_approved', e.target.checked ? 'true' : '')} /> Hindi/Tamil approved automatically</label>
         <label className="check-filter"><input type="checkbox" checked={!!filters.conflicts} onChange={(e) => setFilter('conflicts', e.target.checked ? 'true' : '')} /> TAFE changed an edited field</label>
         <select value={filters.sort} onChange={(e) => setFilter('sort', e.target.value)} aria-label="Sort">
           <option value="updated">Recently updated</option>
@@ -125,7 +126,7 @@ export default function Dashboard() {
           <option value="inspection">Inspection date</option>
           <option value="code">Complaint ID</option>
         </select>
-        {filtersActive && <button className="link-btn" onClick={() => { setQuery(''); setFilters((f) => ({ ...f, q: '', category: '', plant: '', date_from: '', date_to: '', source: '', needs_photos: '', conflicts: '' })) }}>Clear filters</button>}
+        {filtersActive && <button className="link-btn" onClick={() => { setQuery(''); setFilters((f) => ({ ...f, q: '', category: '', plant: '', date_from: '', date_to: '', source: '', needs_photos: '', conflicts: '', auto_approved: '' })) }}>Clear filters</button>}
       </div>
 
       {error && <div className="callout callout-reject" role="alert">{error} <button className="link-btn" onClick={load}>Retry</button></div>}

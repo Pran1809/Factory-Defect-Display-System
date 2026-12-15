@@ -60,6 +60,33 @@ value. If TAFE later changes a locked field, the complaint shows *TAFE changed a
 **Use TAFE value** (the field follows TAFE again) or **Keep mine**. The *From TAFE Channel* panel in the editor shows,
 for every field, what TAFE says and whether it is locked.
 
+## 2b. Hindi and Tamil are automatic
+
+Whenever a defect description is saved (typed by a person, or read from TAFE), the Hindi and Tamil explanations
+are written straight away, in the same save. If they pass every check they are **approved automatically**. The
+checks are: real Hindi / Tamil, every number of the English still there, part numbers kept. The complaint can then
+be published at once.
+
+- A translation that fails a check is saved as a **draft** and waits for a person. The save shows why, e.g.
+  "the number 112.5 is missing".
+- The text can always be edited. **Save** stores your version as approved.
+- Changing the English writes both translations again.
+- Complaints list filter **Hindi/Tamil approved automatically**: glance through these once a day.
+- Settings: `AUTO_TRANSLATE=false` turns this off (Generate buttons as before). `AUTO_APPROVE_TRANSLATIONS=false`
+  keeps writing automatically but leaves the approving to a person.
+
+## 2c. Phase 2: smarter complaints from history
+
+- **TIPS II details** are read the way the live portal opens them, so TIPS II complaints get TAFE's real defect
+  text. (Checked on the live portal on 14/12/2026: TAFE had a description for 13 out of 13 notifications.) The
+  portal's View Details is a normal POST with `__fc=<row>:hiddenCommand` and `keyid=TAFETR...`, then a 303 to
+  `/DICAReportDetailsPortlet`.
+- **Automatic root-cause suggestion:** after each sync, every new TAFE complaint gets one AI root-cause draft. It
+  is built from the PFD / Control Plan, similar past TAFE cases and the register history, and appears in the
+  complaint editor for review. Turn it off with `TAFE_AUTO_ROOT_CAUSE=false`.
+- **Repeat warning:** each complaint shows how many earlier complaints its part had in 6 and 12 months, counted
+  over the register plus TAFE. The editor shows it as a red pill, and the TV shows "Repeat: N earlier in 6 months".
+
 ## 3. Root-cause suggestion (AI)
 
 In the complaint editor, **Suggest root cause with AI** first looks up three kinds of evidence:

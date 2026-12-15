@@ -12,8 +12,9 @@ from ..config import get_settings
 from ..db import get_db
 from ..models import (
     ARCHIVED, DRAFT, MULTIPLE, PUBLISHED, SINGLE, UNPUBLISHED,
-    Complaint, DefectivePart, MediaAttachment,
+    Complaint, DefectivePart, HindiTranslation, MediaAttachment, TamilTranslation,
 )
+from ..services.auto_translate import auto_translate
 from ..services.tafe_complaints import COMPLAINT_FIELDS, ai_process, keep_mine, lock_fields, use_tafe_value
 from ..schemas import ComplaintIn, ComplaintUpdate
 from ..security import require_admin
@@ -69,7 +70,8 @@ def upload_limits(admin=Depends(require_admin)):
 @router.get("/ai-status")
 def ai_translation_status(admin=Depends(require_admin)):
     """Whether the Generate buttons can be used. Never returns the API key."""
-    return ai_status()
+    s = get_settings()
+    return {**ai_status(), "auto_translate": s.auto_translate, "auto_approve": s.auto_approve_translations}
 
 
 SORTS = {"updated": Complaint.updated_at.desc(), "created": Complaint.created_at.desc(),
@@ -80,7 +82,7 @@ SORTS = {"updated": Complaint.updated_at.desc(), "created": Complaint.created_at
 def list_complaints(
     q: str | None = Query(None, max_length=200), status: str | None = None, category: str | None = None,
     plant: str | None = None, date_from: date | None = None, date_to: date | None = None, sort: str = "updated",
-    source: str | None = None, needs_photos: bool = False, conflicts: bool = False,
+    source: str | None = None, needs_photos: bool = False, conflicts: bool = False, auto_approved: bool = False,
     page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db), admin=Depends(require_admin),
 ):
@@ -113,6 +115,12 @@ def list_complaints(
                           .where(MediaAttachment.media_type == "image"))
     if conflicts:
         stmt = stmt.where(Complaint.tafe_conflicts.is_not(None))
+    if auto_approved:
+        stmt = stmt.where(or_(
+            exists().where(TamilTranslation.complaint_id == Complaint.id).where(TamilTranslation.is_approved.is_(True))
+            .where(TamilTranslation.approved_by_id.is_(None)).where(TamilTranslation.source == "ai"),
+            exists().where(HindiTranslation.complaint_id == Complaint.id).where(HindiTranslation.is_approved.is_(True))
+            .where(HindiTranslation.approved_by_id.is_(None)).where(HindiTranslation.source == "ai")))
     if date_from:
         stmt = stmt.where(Complaint.inspection_date >= date_from)
     if date_to:
@@ -139,9 +147,10 @@ def create_complaint(body: ComplaintIn, db: Session = Depends(get_db), admin=Dep
     db.flush()
     record_event(db, c, "created", admin.id, None, DRAFT,
                  note=f"{'Multiple-Part' if c.complaint_type == MULTIPLE else 'Single-Part'} complaint, {len(c.parts)} part(s), {c.plant}")
+    warnings = auto_translate(db, c, None, admin.id)
     db.commit()
     log.info("created complaint %s (%s, %d parts)", c.complaint_code, c.complaint_type, len(body.parts))
-    return complaint_detail(load(db, c.id))
+    return {**complaint_detail(load(db, c.id)), "warnings": warnings}
 
 
 @router.get("/complaints/{complaint_id}")
@@ -171,8 +180,9 @@ def update_complaint(complaint_id: int, body: ComplaintUpdate, db: Session = Dep
     # material and customer requirements are part of what the explanations were written from
     revoked = revoke_approval_if_changed(db, c, admin.id)
     record_event(db, c, "edited", admin.id, note=("Changed: " + ", ".join(changed))[:500])
+    warnings = auto_translate(db, c, None, admin.id)   # only parts whose English changed are translated
     return finish(db, c, admin, affects_display=c.status_code == PUBLISHED,
-                  extra={"tamil_approval_revoked": revoked})
+                  extra={"tamil_approval_revoked": revoked, "warnings": warnings})
 
 
 @router.delete("/complaints/{complaint_id}")
@@ -279,7 +289,19 @@ def tafe_ai_now(complaint_id: int, db: Session = Depends(get_db), admin=Depends(
     c = _tafe_complaint(db, complaint_id)
     from ..services.tafe_complaints import jdump, jload
     vals = jload(c.tafe_values, {})
-    vals["_ai_pending"] = bool(vals.get("part.description"))
+    if not vals.get("part.description"):
+        # TAFE gave no text: write (or re-write) the probable description from the history, with Hindi / Tamil
+        from ..services.description_estimate import estimate_for_complaint
+        from ..services.tafe_complaints import PENDING_DESC, locked
+        if "part.description" in locked(c):
+            err(409, "edited", "The description was edited by a person, so it is not replaced.")
+        vals.pop("_estimate_tried", None)
+        c.tafe_values = jdump(vals)
+        c.parts[0].description = PENDING_DESC
+        warnings = estimate_for_complaint(db, c)
+        touch(c, admin)
+        return finish(db, c, admin, affects_display=c.status_code == PUBLISHED, extra={"warnings": warnings})
+    vals["_ai_pending"] = True
     c.tafe_values = jdump(vals)
     warnings = ai_process(db, c)
     touch(c, admin)

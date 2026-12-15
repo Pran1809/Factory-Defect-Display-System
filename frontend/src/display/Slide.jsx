@@ -85,6 +85,7 @@ function Header({ c }) {
   const day = (iso) => (iso ? new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null)
   const meta = [
     ['TAFE no.', c.notification_no], ['Type', c.notification_type_label],
+    ['Repeat', c.repeat?.count_6m ? `${c.repeat.count_6m} earlier in 6 months` : null],
     ['Material', c.material], [c.source === 'tafe' ? 'Notified' : 'Inspected', day(c.inspection_date)], ['Published', day(c.published_at)], ['Supplied', l.quantity_supplied],
     ['Product ID', l.product_id], ['Part', c.plant ? l.part_name : null], ['Customer', l.customer_name], ['Drawing no.', l.drawing_number],
     ['Machine no.', l.machine_number], ['Batch no.', l.batch_number],

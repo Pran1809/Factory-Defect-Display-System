@@ -52,16 +52,18 @@ def tafe(admin):
     get_settings.cache_clear()
 
 
-ALLOWED_PRESSES = (":htmlCommandButton2", ":htmlCommandButton3", ":button", ":link", ":selectRowLink")
+ALLOWED_PRESSES = (":htmlCommandButton2", ":htmlCommandButton3", ":button", ":link", ":hiddenCommand")
 
 
 def test_sync_reads_tafe_and_creates_draft_complaints(admin, tafe):
+    tafe.duplicate_first = True   # the real TAFE list showed one notification on two rows
     r = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H)
     assert r.status_code == 200, r.text
     run = r.json()
     assert run["status"] == "done", run["log"]
     assert run["stats"]["listed"] == 15 and run["stats"]["details_read"] == 15
     assert run["stats"]["complaints_created"] == 15
+    assert any("more than once" in line for line in run["log"])
     # read-only: only View-only buttons, searches, paging and View Details were ever pressed
     assert tafe.pressed and all(p.endswith(ALLOWED_PRESSES) for p in tafe.pressed), tafe.pressed
     assert not any(p.endswith((":htmlCommandButton", ":htmlCommandButton1")) for p in tafe.pressed)
@@ -323,3 +325,117 @@ def test_process_docs_and_root_cause_draft(admin, tafe, fake_anthropic):
     assert r.json()["status"] == "accepted"
     hist = admin.get(f"/api/admin/complaints/{d['id']}/history", headers=H).json()
     assert any(e["action"] == "root_cause_accepted" for e in hist)
+
+
+def test_repeat_warning_and_tips2_description(admin, tafe):
+    # TIPS II details now open the way the live portal does (hiddenCommand + keyid, 303 redirect)
+    d = _complaint(admin, "220013456")
+    assert d["parts"][0]["description"] == "Pitch distance oversize"
+    # part 1826A12301: 3 register rows (40-90 days ago) + TIPS I 6000310814 are EARLIER complaints
+    assert d["repeat"]["count_6m"] >= 3 and "Leak" in d["repeat"]["categories"]
+    feed = admin.get("/api/public/display").json()
+    assert all("repeat" in x for x in (feed.get("complaints") or feed.get("items") or []))
+
+
+def test_automatic_root_cause_after_sync(admin, tafe, fake_anthropic):
+    import json as _json
+    from app.db import SessionLocal
+    from app.models import Complaint, RootCauseDraft
+    from app.services.tafe_sync import draft_root_cause, needs_root_cause
+    fake, _ = fake_anthropic
+    fake.mode = "ok"
+    fake.reply = _json.dumps({"occurrence_root_cause": "Possible: thread damage at op 30", "confidence": "low"})
+    d = _complaint(admin, "6000320003")
+    with SessionLocal() as db:
+        c = db.get(Complaint, d["id"])
+        assert needs_root_cause(db, c)
+        ok, msg = draft_root_cause(db, c)
+        db.commit()
+        assert ok and not needs_root_cause(db, c)   # made once, never repeated
+        assert db.query(RootCauseDraft).filter_by(complaint_id=c.id).count() == 1
+
+
+def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic):
+    import json as _json
+    from app.config import get_settings
+    from app.db import SessionLocal
+    from app.models import Complaint
+    from app.services.description_estimate import estimate_for_complaint, needs_estimate
+    st = tafe
+    st.tips1.append({"no": "6000399999", "type": "A1", "date": ddmm(3), "part": "1826A12301", "desc": "ASSY. PIPE",
+                     "qty": 4, "lot": "", "plant": "1030", "rtype": "Assembly Rejection", "status": "", "defects": []})
+    run = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H).json()
+    assert any("no defect text" in line for line in run["log"])
+    d = _complaint(admin, "6000399999")
+    assert d["parts"][0]["description"].startswith("[Waiting")
+    # AI writes the probable defect from the part's history, and Hindi / Tamil at the same time
+    fake, _ = fake_anthropic
+    fake.mode = "ok"
+    fake.by_language = {"ta": "குழாய் இணைப்பில் கசிவு இருக்கலாம். பிரேசிங் இணைப்பை சரிபார்க்கவும் தயவு செய்து.",
+                        "hi": "पाइप जोड़ पर रिसाव हो सकता है। कृपया ब्रेज़िंग जोड़ की जाँच करें, धन्यवाद।"}
+    fake.reply = _json.dumps({"description": "Leak at the brazed pipe joint", "category": "Leak",
+                              "confidence": "medium", "reason": "3 of 4 earlier complaints were leaks"})
+    s = get_settings()
+    old = s.auto_translate, s.auto_approve_translations
+    s.auto_translate = s.auto_approve_translations = True
+    try:
+        with SessionLocal() as db:
+            c = db.get(Complaint, d["id"])
+            assert needs_estimate(c)
+            estimate_for_complaint(db, c)
+            db.commit()
+        prompt = [r for r in fake.requests if "EARLIER COMPLAINTS" in str(r["body"])][-1]["body"]["messages"][0]["content"]
+        assert "Pipe line adapter joint leak observed" in prompt   # the register history was used
+        d = _complaint(admin, "6000399999")
+        p = d["parts"][0]
+        assert p["description"] == "Probable defect: Leak at the brazed pipe joint." and p["defect_category"] == "Leak"
+        assert p["translation_state"] == "approved" and p["hindi_translation_state"] == "approved"
+        assert d["tafe"]["description_estimated"] and d["tafe"]["estimate"]["confidence"] == "medium"
+        # TAFE's real text arrives later: it replaces the estimate
+        st.tips1[-1]["defects"] = ["Brazing joint leak at nut end"]
+        admin.post("/api/admin/sync/start", json={"days": 30}, headers=H)
+        d = _complaint(admin, "6000399999")
+        assert d["parts"][0]["description"] == "Brazing joint leak at nut end" and not d["tafe"]["description_estimated"]
+    finally:
+        s.auto_translate, s.auto_approve_translations = old
+        fake.by_language = None
+
+
+def test_description_fits_two_tv_lines_and_invented_numbers_are_dropped(admin, tafe, fake_anthropic):
+    fake, _ = fake_anthropic
+    fake.mode = "ok"
+    d = _complaint(admin, "6000320005")
+    from app.db import SessionLocal
+    from app.models import Complaint
+    from app.services.ai_assist import TV_CHARS, two_lines
+    from app.services.tafe_complaints import DESC_VERSION, ai_process, jdump, jload, needs_upgrade
+    with SessionLocal() as db:
+        c = db.get(Complaint, d["id"])
+        v = jload(c.tafe_values, {})
+        original = v["part.description"]
+        nums = __import__("re").findall(r"\d+", original)
+        fake.reply = json.dumps({"defect": original, "category": "Thread", "impact": "The nut cannot be fitted"})
+        v["_ai_pending"] = True
+        c.tafe_values = jdump(v)
+        ai_process(db, c, translate=False)
+        db.commit()
+        text = c.parts[0].description
+        assert text.endswith("The nut cannot be fitted.") and all(n in text for n in nums) and len(text) <= TV_CHARS
+        assert jload(c.tafe_values, {})["_desc_v"] == DESC_VERSION and not needs_upgrade(c)
+        # an explanation with a number TAFE never gave is left out; the defect sentence is still used
+        fake.reply = json.dumps({"defect": original, "category": "Thread", "impact": "Torque was 987654 Nm."})
+        v = jload(c.tafe_values, {})
+        v["_ai_pending"] = True
+        c.tafe_values = jdump(v)
+        warnings = ai_process(db, c, translate=False)
+        assert "987654" not in c.parts[0].description and any("987654" in w for w in warnings)
+        # descriptions from older prompts are rewritten on the next sync
+        v = jload(c.tafe_values, {})
+        v["_desc_v"] = 2
+        c.tafe_values = jdump(v)
+        assert needs_upgrade(c)
+    # notes about missing data never reach the TV, and the text stays within 2 lines
+    assert two_lines("Probable defect: Leak at the brazed joint",
+                     "There are no earlier complaints on record. Oil leaks on the tractor.") == \
+        "Probable defect: Leak at the brazed joint. Oil leaks on the tractor."
+    assert two_lines("Thread damage on M5", "x" * 300) == "Thread damage on M5."

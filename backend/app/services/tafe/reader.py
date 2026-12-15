@@ -45,6 +45,7 @@ class ListRow:
     link_id: str | None = None
     keyid: str | None = None
     row_key: str | None = None
+    row_id: str | None = None
 
 
 @dataclass
@@ -54,6 +55,7 @@ class Search:
     date_to: date
     plant: str
     rows: list[ListRow] = field(default_factory=list)
+    duplicates: int = 0
 
 
 class TipsList:
@@ -132,8 +134,15 @@ class TipsList:
         total = table.total if table else 0
         if table and total and total > len(rows):
             rows = self._all_pages(total, rows)
-        self.search = Search(self.level, date_from, date_to, plant, [self._row(r) for r in rows])
-        self.search.rows = [r for r in self.search.rows if r.notification_no]
+        self.search = Search(self.level, date_from, date_to, plant, [])
+        seen = set()
+        for r in (self._row(x) for x in rows):
+            # TAFE can list one notification on several rows (and pages can overlap): keep the first row.
+            # Its "View Details" shows every defect of the notification anyway.
+            if r.notification_no and r.notification_no not in seen:
+                seen.add(r.notification_no)
+                self.search.rows.append(r)
+        self.search.duplicates = len([x for x in rows]) - len(self.search.rows)
         return self.search
 
     def _all_pages(self, total: int, first_rows: list[TableRow]) -> list[TableRow]:
@@ -156,7 +165,7 @@ class TipsList:
 
     def _row(self, r: TableRow) -> ListRow:
         from .jsf import norm_notification
-        row = ListRow(notification_no=norm_notification(r.cells.get("notification_no")) or "", cells=r.cells)
+        row = ListRow(notification_no=norm_notification(r.cells.get("notification_no")) or "", cells=r.cells, row_id=r.id)
         if self.level == "I":
             row.link_id = row_link(r, ":link")
             k = row_keyid(r)
@@ -189,20 +198,24 @@ class TipsList:
         return parse_tips1_details(html)
 
     def _details_tips2(self, row: ListRow) -> dict:
-        """TIPS II "View Details" leaves the list for a read-only 8D report page."""
+        """TIPS II "View Details" (as seen on the live portal, 14/12/2026): the link only selects the row and then
+        fires the row's hidden command link. That is a NORMAL (non-AJAX) form POST with
+        __fc = <row id>:hiddenCommand and keyid = the row key (TAFETR + notification no + yyyymmdd); TAFE answers
+        303 and the browser GETs /DICAReportDetailsPortlet, a read-only 8D report page."""
         c = self.client
-        html = ""
-        if row.link_id:
-            fields = dict(self.form.fields)
-            fields["__fc"] = row.link_id
-            html = c.post(self.form.action, fields)
-        self.stale = True
-        if "staticCell114211" not in html and row.row_key and self.search:
+        if not row.row_key or not row.row_id:
+            raise TafePageError("This TIPS II row has no row key, so its report cannot be opened.")
+        fields = dict(self.form.fields)
+        fields["__fc"] = f"{row.row_id}:hiddenCommand"
+        fields["keyid"] = row.row_key
+        html = c.post(self.form.action, fields)          # follows the 303 to the details page
+        self.stale = True                                 # we left the list page
+        if "staticCell114211" not in html and self.search:
             from ...config import get_settings
             s = get_settings()
-            q = {"passPlantValue": self.search.plant, "passFromDateValue": fmt(self.search.date_from),
-                 "passToDateValue": fmt(self.search.date_to), "passVendorValue": s.tafe_vendor,
-                 "passTypeValue": "ALL", "keyid": row.row_key}
+            q = {"wmp_rt": "render", "passPlantValue": self.search.plant,
+                 "passFromDateValue": fmt(self.search.date_from), "passToDateValue": fmt(self.search.date_to),
+                 "passVendorValue": s.tafe_vendor, "passTypeValue": "ALL", "keyid": row.row_key}
             html = c.get(f"{TIPS2_DETAILS_PAGE}?{urlencode(q)}")
         if "staticCell114211" not in html:
             c.debug("tips2-details", html)

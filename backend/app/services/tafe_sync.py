@@ -286,6 +286,7 @@ def _store_row(db: Session, level: str, row, stats) -> tuple[TafeNotification, b
     if new:
         n = TafeNotification(notification_no=row.notification_no)
         db.add(n)
+        db.flush()   # the session does not autoflush: make the new row visible to the next lookup
         stats["new_notifications"] = stats.get("new_notifications", 0) + 1
     old_status = n.status
     n.tips_level = level
@@ -305,7 +306,8 @@ def _store_row(db: Session, level: str, row, stats) -> tuple[TafeNotification, b
     stale = n.details_fetched_at is None or (
         n.details_fetched_at < utcnow() - timedelta(days=s.tafe_details_refresh_days)
         and "close" not in (n.status or "").lower())
-    needs = new or stale or (old_status or "") != (n.status or "")
+    no_text = not jload(n.defect_texts, [])   # e.g. an earlier read failed: always try again
+    needs = new or stale or no_text or (old_status or "") != (n.status or "")
     return n, needs
 
 
@@ -323,7 +325,8 @@ def _unit_tips(db, client, lists, u, stats, note, deadline):
         if needs:
             pending.append((row, n))
     db.commit()
-    note(f"{unit_label(u)}: {len(search.rows)} notification(s), {len(pending)} need details")
+    extra = f" (TAFE listed {search.duplicates} of them more than once)" if search.duplicates else ""
+    note(f"{unit_label(u)}: {len(search.rows)} notification(s){extra}, {len(pending)} need details")
     for k, (row, n) in enumerate(pending):
         client.check_time(40)
         if level == "II" and lst.stale:
@@ -340,9 +343,14 @@ def _unit_tips(db, client, lists, u, stats, note, deadline):
             note(f"details of {n.notification_no}: {e}")
             db.commit()
             continue
-        defects = d.get("defects") or []
-        if defects:
-            n.defect_texts = jdump(defects)
+        defects = [x for x in (d.get("defects") or []) if x]
+        if not defects:
+            n.details_error = "TAFE's details had no defect text"
+            stats["details_failed"] = stats.get("details_failed", 0) + 1
+            note(f"details of {n.notification_no}: no defect text found on the page")
+            db.commit()
+            continue
+        n.defect_texts = jdump(defects)
         if n.qty is None:
             n.qty = parse_int(d.get("received_qty") or d.get("lot_size"))
         if jload(n.detail, {}).get("_dismissed"):
@@ -399,6 +407,45 @@ def _unit_ai(db, stats, note, deadline) -> bool:
         note("AI steps skipped: AI is not available (check ANTHROPIC_API_KEY / AI_TRANSLATION_ENABLED)")
         return True
     rows = db.execute(select(Complaint).where(Complaint.source == TAFE)).scalars().all()
+    if get_settings().ai_estimate_description:
+        from .description_estimate import estimate_for_complaint, needs_estimate
+        made = 0
+        for c in rows:
+            if not needs_estimate(c):
+                continue
+            if deadline is not None and deadline - time.monotonic() < 90:
+                return False
+            warnings = estimate_for_complaint(db, c)
+            db.commit()
+            made += 1
+            for w in warnings:
+                note(f"{c.complaint_code}: {w}")
+        if made:
+            stats["estimated"] = stats.get("estimated", 0) + made
+            note(f"AI: {made} probable defect description(s) written from history (TAFE text not available)")
+    # Descriptions written by the older one-sentence prompts: rewrite them with the fuller explanation
+    from .tafe_complaints import needs_upgrade
+    for c in rows:
+        if needs_upgrade(c):
+            v = jload(c.tafe_values, {})
+            v["_ai_pending"] = True
+            c.tafe_values = jdump(v)
+    if get_settings().ai_estimate_description:
+        from .description_estimate import estimate_for_complaint, needs_upgrade as estimate_upgrade
+        redone = 0
+        for c in rows:
+            if not estimate_upgrade(c):
+                continue
+            if deadline is not None and deadline - time.monotonic() < 90:
+                db.commit()
+                return False
+            for w in estimate_for_complaint(db, c):
+                note(f"{c.complaint_code}: {w}")
+            db.commit()
+            redone += 1
+        if redone:
+            note(f"AI: {redone} probable description(s) rewritten with a fuller explanation")
+    db.commit()
     waiting = [c for c in rows if needs_ai(c)]
     for c in waiting:
         if deadline is not None and deadline - time.monotonic() < 60:
@@ -410,7 +457,52 @@ def _unit_ai(db, stats, note, deadline) -> bool:
             note(f"{c.complaint_code}: {w}")
     if waiting:
         note(f"AI: {len(waiting)} complaint(s) tidied and translated")
+    if get_settings().tafe_auto_root_cause:
+        made = 0
+        for c in rows:
+            if not needs_root_cause(db, c):
+                continue
+            if deadline is not None and deadline - time.monotonic() < 120:
+                return False
+            ok, msg = draft_root_cause(db, c)
+            db.commit()
+            made += ok
+            if msg:
+                note(f"{c.complaint_code}: {msg}")
+        if made:
+            stats["root_causes"] = stats.get("root_causes", 0) + made
+            note(f"AI: {made} root-cause suggestion(s) drafted")
     return True
+
+
+def needs_root_cause(db: Session, c: Complaint) -> bool:
+    """A TAFE complaint still in draft, with a real description, that never had a root-cause suggestion."""
+    from ..models import RootCauseDraft
+    vals = jload(c.tafe_values, {})
+    if vals.get("_rca_tried") or c.status_code == "archived" or not c.parts:
+        return False
+    if (c.parts[0].description or "").startswith("[Waiting"):
+        return False
+    return not db.execute(select(RootCauseDraft.id).where(RootCauseDraft.complaint_id == c.id).limit(1)).first()
+
+
+def draft_root_cause(db: Session, c: Complaint) -> tuple[bool, str | None]:
+    from ..models import RootCauseDraft
+    from .root_cause import generate
+    from .translator import TranslationError
+    vals = jload(c.tafe_values, {})
+    vals["_rca_tried"] = True
+    c.tafe_values = jdump(vals)
+    part = c.parts[0]
+    try:
+        content, evidence, model = generate(db, c, part)
+    except (TranslationError, ValueError) as e:
+        return False, f"root-cause suggestion not made ({getattr(e, 'message', str(e))})"
+    db.add(RootCauseDraft(complaint_id=c.id, part_id=part.id, content=jdump(content), evidence=jdump(evidence),
+                          model_name=model))
+    from .lifecycle import record_event
+    record_event(db, c, "root_cause_drafted", None, note="AI root-cause suggestion made automatically after the TAFE sync")
+    return True, None
 
 
 def run_json(run: SyncRun) -> dict:

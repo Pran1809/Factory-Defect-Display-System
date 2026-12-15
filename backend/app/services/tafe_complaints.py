@@ -125,6 +125,8 @@ def apply_notification(db: Session, n: TafeNotification) -> tuple[Complaint, boo
                 changed.append(k)
                 if k == "part.description":
                     prev["_ai_pending"] = bool(v)
+                    if v:
+                        prev.pop("_desc_estimated", None)
             prev[k] = v
         c.tafe_values = jdump(prev)
         c.tafe_conflicts = jdump(conf) if conf else None
@@ -144,7 +146,6 @@ def apply_notification(db: Session, n: TafeNotification) -> tuple[Complaint, boo
 def ai_process(db: Session, c: Complaint, translate: bool = True) -> list[str]:
     """Tidy the TAFE text with AI, choose a category, and draft Hindi and Tamil (not approved). Returns warnings."""
     from .ai_assist import tidy_defect
-    from .translator import TranslationError, ai_status, translate_part
     vals = jload(c.tafe_values, {})
     if not c.parts:
         return []
@@ -153,7 +154,8 @@ def ai_process(db: Session, c: Complaint, translate: bool = True) -> list[str]:
     lock = locked(c)
     original = vals.get("part.description")
     if vals.get("_ai_pending") and original:
-        res = tidy_defect(original, c.part_name, part.part_number, notification_type_label(c.notification_type))
+        res = tidy_defect(original, c.part_name, part.part_number, notification_type_label(c.notification_type),
+                          context=explain_context(db, c, part))
         warnings += res.warnings
         if "part.description" not in lock and res.used_ai:
             part.description = res.description
@@ -162,30 +164,37 @@ def ai_process(db: Session, c: Complaint, translate: bool = True) -> list[str]:
         vals["_ai_pending"] = False
         vals["_ai_warnings"] = res.warnings
         vals["_description_by_ai"] = res.used_ai
+        vals["_desc_v"] = DESC_VERSION
         c.tafe_values = jdump(vals)
         part.updated_at = utcnow()
         db.flush()
-    if translate and ai_status()["available"] and not part.description.startswith("[Waiting"):
-        h = source_hash(c, part)
-        for lang in ("hi", "ta"):
-            cur = current_for(part, lang)
-            if cur and cur.source_hash == h:
-                continue
-            try:
-                r = translate_part(c, part, lang)
-            except TranslationError as e:
-                warnings.append(f"{'Hindi' if lang == 'hi' else 'Tamil'}: {e.message}")
-                continue
-            row = (HindiTranslation(complaint_id=c.id, part_id=part.id, hindi_text=r.text, source="ai",
-                                    model_name=r.model, source_hash=h, is_approved=False)
-                   if lang == "hi" else
-                   TamilTranslation(complaint_id=c.id, part_id=part.id, tamil_text=r.text, source="ai",
-                                    model_name=r.model, source_hash=h, is_approved=False))
-            (part.hindi_translations if lang == "hi" else part.translations).append(row)
-            record_event(db, c, "hindi_generated" if lang == "hi" else "tamil_generated", None,
-                         note="Drafted automatically after the TAFE sync (needs approval)")
-            db.flush()
+    if translate:
+        from .auto_translate import auto_translate
+        warnings += auto_translate(db, c, [part], None)
     return warnings
+
+
+DESC_VERSION = 3  # 3: defect + why it is a problem, max 2 TV lines (2: longer explanation, 1: one sentence)
+
+
+def explain_context(db: Session, c: Complaint, part: DefectivePart) -> list[str]:
+    """Facts the AI may use to say why the defect is a problem: where TAFE found it and how many."""
+    n = c.tafe_notification
+    out = []
+    if n and n.rejection_type:
+        out.append(f"Where TAFE found it: {n.rejection_type}")
+    if c.plant:
+        out.append(f"TAFE plant: {plant_label(c.plant) or c.plant}")
+    if part.quantity_rejected is not None:
+        out.append(f"Rejected quantity: {part.quantity_rejected}")
+    return out
+
+
+def needs_upgrade(c: Complaint) -> bool:
+    """TAFE text tidied by an older, shorter prompt: write the fuller version (unless a person edited it)."""
+    vals = jload(c.tafe_values, {})
+    return (bool(c.parts) and bool(vals.get("part.description")) and not vals.get("_ai_pending")
+            and vals.get("_desc_v", 1) < DESC_VERSION and "part.description" not in locked(c))
 
 
 def needs_ai(c: Complaint) -> bool:
@@ -243,6 +252,8 @@ def tafe_info(c: Complaint, n: TafeNotification | None) -> dict | None:
         "labels": LABELS, "locked": sorted(locked(c)), "conflicts": conflicts(c),
         "ai_warnings": vals.get("_ai_warnings") or [], "description_by_ai": bool(vals.get("_description_by_ai")),
         "ai_pending": bool(vals.get("_ai_pending")),
+        "description_estimated": bool(vals.get("_desc_estimated")),
+        "estimate": vals.get("_estimate"),
         "notification": None if n is None else {
             "plant_code": n.plant, "qty": n.qty, "uom": n.uom, "lot_no": n.lot_no, "priority_type": n.priority_type,
             "rejection_type": n.rejection_type, "defects": jload(n.defect_texts, []), "detail": jload(n.detail, {}),
