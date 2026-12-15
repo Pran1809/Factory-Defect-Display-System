@@ -14,6 +14,9 @@ import Dashboard from './pages/Dashboard'
 import ComplaintEditor from './pages/ComplaintEditor'
 import Display from './display/Display'
 import UserDashboard from './pages/UserDashboard'
+import SyncPage from './pages/SyncPage'
+import AnalyticsPage from './pages/AnalyticsPage'
+import ProcessDocsPage from './pages/ProcessDocsPage'
 import { ToastProvider } from './components/Toast'
 
 ReactDOM.createRoot(document.getElementById('root')).render(
@@ -35,6 +38,9 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                   <Route path="" element={<RequireAdmin><Dashboard /></RequireAdmin>} />
                   <Route path="complaints/new" element={<RequireAdmin><ComplaintEditor /></RequireAdmin>} />
                   <Route path="complaints/:id" element={<RequireAdmin><ComplaintEditor /></RequireAdmin>} />
+                  <Route path="sync" element={<RequireAdmin><SyncPage /></RequireAdmin>} />
+                  <Route path="analytics" element={<RequireAdmin><AnalyticsPage /></RequireAdmin>} />
+                  <Route path="process-docs" element={<RequireAdmin><ProcessDocsPage /></RequireAdmin>} />
                   <Route path="*" element={<Navigate to="/admin" replace />} />
                 </Routes>
               </ToastProvider>

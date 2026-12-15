@@ -13,6 +13,9 @@ from ..services.lifecycle import (
     current_for, part_label, record_event, revoke_approval_if_changed, source_hash, text_of,
 )
 from ..services.translator import HINDI_CHARS, TAMIL_CHARS, TranslationError, translate_part
+from ..config import get_settings
+from ..services.auto_translate import auto_translate
+from ..services.tafe_complaints import lock_fields
 from .common import err, finish, load, load_part, touch
 
 router = APIRouter(prefix="/api/admin", tags=["parts"])
@@ -33,7 +36,8 @@ def add_part(complaint_id: int, body: PartIn, db: Session = Depends(get_db), adm
     db.flush()
     touch(c, admin)
     record_event(db, c, "part_added", admin.id, note=part_label(c, part))
-    return finish(db, c, admin, affects_display=c.status_code == PUBLISHED)
+    warnings = auto_translate(db, c, [part], admin.id)
+    return finish(db, c, admin, affects_display=c.status_code == PUBLISHED, extra={"warnings": warnings})
 
 
 @router.put("/parts/{part_id}")
@@ -48,10 +52,14 @@ def update_part(part_id: int, body: PartUpdate, db: Session = Depends(get_db), a
         return finish(db, c, admin, affects_display=False)
     part.updated_at = utcnow()
     touch(c, admin)
+    if part.sort_order == min(p.sort_order for p in c.parts):
+        lock_fields(c, ["part." + k for k in changed])
     revoked = revoke_approval_if_changed(db, c, admin.id, parts=[part])
     record_event(db, c, "part_edited", admin.id, note=f"{part_label(c, part)}: " + ", ".join(changed))
+    warnings = auto_translate(db, c, [part], admin.id)
     return finish(db, c, admin, affects_display=c.status_code == PUBLISHED,
-                  extra={"tamil_approval_revoked": revoked})
+                  extra={"tamil_approval_revoked": revoked and (bool(warnings) or not get_settings().auto_translate),
+                         "warnings": warnings})
 
 
 @router.delete("/parts/{part_id}")
@@ -117,6 +125,11 @@ def _save_text(db: Session, c: Complaint, part: DefectivePart, text: str, admin:
     (part.hindi_translations if lang == "hi" else part.translations).append(t)
     record_event(db, c, event, admin.id, note=part_label(c, part))
     db.flush()
+    if get_settings().auto_approve_translations:
+        script = HINDI_CHARS if lang == "hi" else TAMIL_CHARS
+        if len(script.findall(text)) >= 10:   # a person wrote / checked it: approved as saved
+            t.is_approved, t.approved_by_id, t.approved_at = True, admin.id, utcnow()
+            record_event(db, c, f"{'hindi' if lang == 'hi' else 'tamil'}_approved", admin.id, note=part_label(c, part))
     return t
 
 

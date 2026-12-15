@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { Mark } from './Landing'
+import Logo from '../components/Logo'
 
 /** Change password: forced on first sign-in, also reachable later from the admin menu. */
 export default function Setup() {
@@ -33,7 +33,7 @@ export default function Setup() {
   return (
     <main className="auth-page">
       <form className="auth-card" onSubmit={submit} noValidate>
-        <span className="wordmark"><Mark /> Defect Display</span>
+        <span className="wordmark"><Logo /><span className="wordmark-name">Defect Display</span></span>
         <h1>{first ? 'Set your own password' : 'Change password'}</h1>
         {first && <p className="muted">The default password must be replaced before you can manage complaints.</p>}
         <label className="field"><span>Current password</span>

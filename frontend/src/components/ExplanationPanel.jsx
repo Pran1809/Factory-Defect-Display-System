@@ -69,7 +69,7 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
   const save = async () => {
     const e = await run('save', async () => {
       onDetail(await api(path, { method: 'PUT', json: { [c.field]: text } }))
-      toast(`${c.name} draft saved. It still needs approval.`)
+      toast(ai.auto_approve ? `${c.name} saved and approved.` : `${c.name} draft saved. It still needs approval.`)
     })
     if (e) toast(e.message, 'error')
   }
@@ -87,6 +87,7 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
       <div className="expl-head">
         <strong>{c.name}</strong>
         <TranslationPill state={state} lang={lang} />
+        {stored?.auto_approved && state === 'approved' && <span className="pill pill-muted" title="Written and approved automatically after passing every check. Edit and save if something is wrong.">Approved automatically</span>}
       </div>
       <div className="expl-tools">
         <button type="button" className="btn btn-sm" onClick={generate} disabled={!!busy || aiOff}
@@ -100,6 +101,7 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
           <strong>AI translation is off.</strong> {ai.message || `Type the ${c.name} explanation manually, then save and approve it as usual.`}
         </div>
       )}
+      {ai.auto_translate && !aiOff && state === 'none' && !busy && <p className="muted small">Written automatically when the part is saved.</p>}
       {busy === 'generate' && <div className="progress-note" role="status"><span className="spinner" aria-hidden="true" />Writing {c.name}. This takes 10 to 40 seconds.</div>}
       {error && (
         <div className="callout callout-reject" role="alert">
@@ -120,7 +122,7 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
       <div className="expl-actions">
         {stored?.is_approved && !dirty && state === 'approved' && <span className="muted small">Approved {fmtDateTime(stored.approved_at)}</span>}
         {dirty && <span className="muted small">Edited, not saved</span>}
-        <button type="button" className="btn btn-sm" onClick={save} disabled={!dirty || !text.trim() || !!busy}>{busy === 'save' ? 'Saving…' : 'Save draft'}</button>
+        <button type="button" className="btn btn-sm" onClick={save} disabled={!dirty || !text.trim() || !!busy}>{busy === 'save' ? 'Saving…' : ai.auto_approve ? 'Save' : 'Save draft'}</button>
         <button type="button" className="btn btn-sm btn-pass" onClick={approve}
           disabled={!text.trim() || !!busy || partDirty || (state === 'approved' && !dirty)}
           title={partDirty ? 'Save the part first' : undefined}>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import FitText from './FitText'
 import Gallery from './Gallery'
+import Logo from '../components/Logo'
 import { useCycle, useTv } from './tv'
 
 // ONE complaint = ONE slide: the header, every defective part, every photo and video, and English, Hindi and Tamil
@@ -83,20 +84,25 @@ function Header({ c }) {
   const l = c.legacy || {}
   const day = (iso) => (iso ? new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null)
   const meta = [
-    ['Material', c.material], ['Inspected', day(c.inspection_date)], ['Published', day(c.published_at)], ['Supplied', l.quantity_supplied],
-    ['Product ID', l.product_id], ['Part name', c.plant ? l.part_name : null], ['Customer', l.customer_name], ['Drawing no.', l.drawing_number],
+    ['TAFE no.', c.notification_no], ['Type', c.notification_type_label],
+    ['Repeat', c.repeat?.count_6m ? `${c.repeat.count_6m} earlier in 6 months` : null],
+    ['Material', c.material], [c.source === 'tafe' ? 'Notified' : 'Inspected', day(c.inspection_date)], ['Published', day(c.published_at)], ['Supplied', l.quantity_supplied],
+    ['Product ID', l.product_id], ['Part', c.plant ? l.part_name : null], ['Customer', l.customer_name], ['Drawing no.', l.drawing_number],
     ['Machine no.', l.machine_number], ['Batch no.', l.batch_number],
   ].filter(([, v]) => v !== null && v !== undefined && v !== '')
   const title = c.plant || l.part_name || 'Quality alert'
   return (
     <header className="tv-header">
-      <div className="tv-title">
-        {c.plant && <span className="tv-plantlabel">PLANT</span>}
-        <h1 className={title.length > 24 ? 'is-long' : ''}>{title}</h1>
-        <span className="tv-type">{c.complaint_type === 'multiple' || c.parts.length > 1 ? `MULTIPLE-PART: ${c.parts.length} DEFECTIVE ${c.parts.length === 1 ? 'PART' : 'PARTS'}` : 'SINGLE-PART'}</span>
-        <span className="tv-code">{c.complaint_code}</span>
+      <Logo />
+      <div className="tv-header-info">
+        <div className="tv-title">
+          {c.plant && <span className="tv-plantlabel">PLANT</span>}
+          <h1 className={title.length > 24 ? 'is-long' : ''}>{title}</h1>
+          <span className="tv-type">{c.complaint_type === 'multiple' || c.parts.length > 1 ? `MULTIPLE-PART: ${c.parts.length} DEFECTIVE ${c.parts.length === 1 ? 'PART' : 'PARTS'}` : 'SINGLE-PART'}</span>
+          <span className="tv-code">{c.complaint_code}</span>
+        </div>
+        <dl className="tv-meta">{meta.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>)}</dl>
       </div>
-      <dl className="tv-meta">{meta.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>)}</dl>
     </header>
   )
 }

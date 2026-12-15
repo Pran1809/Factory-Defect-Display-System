@@ -72,6 +72,8 @@ os.environ.update({
     # Supabase tests install an in-memory stand-in bucket instead of the real project.
     "MEDIA_STORAGE": "local", "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "",
     "DATABASE_SSL": "auto",
+    "AUTO_TRANSLATE": "false", "AUTO_APPROVE_TRANSLATIONS": "false",
+    "TAFE_SCHEDULER": "false", "TAFE_USER": "", "TAFE_PASS": "", "CRON_SECRET": "",
 })
 
 
@@ -118,6 +120,7 @@ def reset_test_database(url: str) -> None:
 class FakeAnthropic(BaseHTTPRequestHandler):
     mode = "ok"
     reply = ""
+    by_language = None   # {"hi": text, "ta": text}: answer by the language the system prompt asks for
     requests: list = []
 
     def log_message(self, *a):
@@ -157,6 +160,10 @@ class FakeAnthropic(BaseHTTPRequestHandler):
 
     @staticmethod
     def _message(body, text):
+        if FakeAnthropic.by_language:
+            system = str(body.get("system"))
+            text = FakeAnthropic.by_language["hi" if "Hindi" in system else "ta" if "Tamil" in system else "x"] \
+                if ("Hindi" in system or "Tamil" in system) else text
         return {"id": "msg_test", "type": "message", "role": "assistant", "model": body["model"],
                 "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": None,
                 "usage": {"input_tokens": 1, "output_tokens": 1}}

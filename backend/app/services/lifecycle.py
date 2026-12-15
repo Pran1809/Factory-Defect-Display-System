@@ -102,6 +102,9 @@ def _content_problems(c: Complaint) -> list[str]:
     for i, p in enumerate(c.parts, 1):
         if not (p.description or "").strip():
             problems.append(f"Part {i}: the defect description is required.")
+        elif p.description.startswith("[Waiting for TAFE details]"):
+            problems.append(f"Part {i}: the defect description has not come from TAFE Channel yet. "
+                            "Type it, or run the TAFE sync again.")
     return problems  # photographs, videos and translations are optional
 
 

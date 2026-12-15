@@ -11,7 +11,8 @@ from fastapi.staticfiles import StaticFiles
 
 from .bootstrap import ensure_initial_admin, run_migrations
 from .config import get_settings, ConfigurationError, on_vercel
-from .routers import auth, complaints, media, parts, public
+from .routers import analytics, auth, complaints, media, parts, process_docs, public, sync
+from .services import scheduler
 from .services.realtime import hub
 
 settings = get_settings()
@@ -69,15 +70,18 @@ async def lifespan(app: FastAPI):
     elif not settings.anthropic_api_key:
         log.warning("ANTHROPIC_API_KEY is not set: AI translation is unavailable until it is added. "
                     "Hindi and Tamil can still be typed, saved and approved manually.")
+    if not on_vercel():
+        scheduler.start()
     if STARTUP_PROBLEMS:
         log.error("started with %d problem(s); /api/health reports them: %s", len(STARTUP_PROBLEMS),
                   " | ".join(STARTUP_PROBLEMS))
     else:
         log.info("ready - display at /display, admin at /admin")
     yield
+    scheduler.stop()
 
 
-app = FastAPI(title="Defect Display", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+app = FastAPI(title="Rejection Hub", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 if settings.cors_list:
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_list, allow_credentials=True,
@@ -128,6 +132,9 @@ app.include_router(complaints.router)
 app.include_router(parts.router)
 app.include_router(media.router)
 app.include_router(public.router)
+app.include_router(sync.router)
+app.include_router(analytics.router)
+app.include_router(process_docs.router)
 
 
 # Any /api path that no route handles (for any HTTP method) gets a clear JSON 404.

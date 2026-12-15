@@ -7,7 +7,8 @@ from .test_workflow import HINDI_SHORT, TAMIL_SHORT
 
 def test_status_reports_available_without_exposing_the_key(admin):
     r = admin.get("/api/admin/ai-status", headers=H)
-    assert r.status_code == 200 and r.json() == {"available": True, "reason": None, "message": None}
+    assert r.status_code == 200 and r.json() == {"available": True, "reason": None, "message": None,
+                                                  "auto_translate": False, "auto_approve": False}
     assert "sk-ant" not in r.text
 
 
