@@ -14,18 +14,16 @@ Where the data comes from (see TAFE_Channel_Rejection_Pages_Report.txt):
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from urllib.parse import urlencode
 
 from .client import TafeClient
 from .jsf import (
-    Form, TableRow, TafePageError, clean, find_form, new_viewstate, parse_partial, parse_table, refresh_form,
-    row_keyid, row_link, soup,
+    Form, TableRow, TafePageError, clean, find_form, new_viewstate, norm_notification, parse_partial, parse_table,
+    refresh_form, row_keyid, row_link, soup,
 )
 
 LANDING_TIPS = "/meta/default/wm_xt_fabricfolder/0005318647"
 LIST_PAGES = {"I": "/DICAReport", "II": "/DICATIPSReportPage"}
 RESP_TIME_PAGE = "/RejRespTips1"
-TIPS2_DETAILS_PAGE = "/DICAReportDetailsPortlet"
 VIEW_ONLY_BUTTONS = {"I": "htmlCommandButton2", "II": "htmlCommandButton3"}
 NEVER_PRESS = {"htmlCommandButton", "htmlCommandButton1"}     # "(Open)" = editable RCA/CAPA entry. Never.
 PRIORITIES = {"I": "TIPS Methodologies I", "II": "TIPS Methodologies II"}
@@ -126,8 +124,7 @@ class TipsList:
         f.set("htmlInputText3", "ALL")
         from ...config import get_settings
         f.set("htmlInputText7", get_settings().tafe_company, required=False)   # TIPS I only
-        button = f"{f.id}:button"
-        updates = self._ajax(button, f"{button} {f.id}", f.id)
+        updates = self._fetch()
         html = "".join(updates.values())
         table = parse_table(html, ":asyncTable")
         rows = table.rows if table else []
@@ -145,6 +142,13 @@ class TipsList:
         self.search.duplicates = len([x for x in rows]) - len(self.search.rows)
         return self.search
 
+    def _fetch(self) -> dict:
+        """Press Fetch. TAFE remembers the page of the previous search, so always ask for the first page."""
+        f = self.form
+        button, table_id = f"{f.id}:button", f"{f.id}:asyncTable"
+        return self._ajax(button, f"{button} {f.id}", f.id,
+                          extra={f"{table_id}__firstByID": "", f"{table_id}__first": "0"})
+
     def _all_pages(self, total: int, first_rows: list[TableRow]) -> list[TableRow]:
         f = self.form
         table_id = f"{f.id}:asyncTable"
@@ -153,18 +157,20 @@ class TipsList:
         start = len(first_rows)
         while start < total:
             self.client.check_time(25)
-            f.set("asyncTable__first", str(start), required=False)
-            f.set("asyncTable__rows", str(page), required=False)
-            updates = self._ajax(table_id, f"{table_id} {f.id}", table_id, event=False)
+            # TAFE's page script creates these fields; they are not in the HTML, so they must be added here.
+            updates = self._ajax(table_id, f"{table_id} {f.id}", table_id, event=False,
+                                 extra={f"{table_id}__firstByID": "", f"{table_id}__first": str(start),
+                                        f"{table_id}__rows": str(page)})
             t = parse_table("".join(updates.values()), ":asyncTable")
             if not t or not t.rows:
                 break
+            if [r.id for r in t.rows] == [r.id for r in first_rows]:
+                raise TafePageError(f"TAFE sent page 1 again instead of row {start + 1} of {total}.")
             rows.extend(t.rows)
             start += len(t.rows)
         return rows
 
     def _row(self, r: TableRow) -> ListRow:
-        from .jsf import norm_notification
         row = ListRow(notification_no=norm_notification(r.cells.get("notification_no")) or "", cells=r.cells, row_id=r.id)
         if self.level == "I":
             row.link_id = row_link(r, ":link")
@@ -184,18 +190,33 @@ class TipsList:
             return self._details_tips1(row)
         return self._details_tips2(row)
 
+    def _clicked(self, row: ListRow) -> dict:
+        """TAFE's own page script lists the rows on screen in "<table>__update". Without it TAFE does not know the
+        clicked row, ignores the click and answers with a completely empty form (seen live, 15/12/2026)."""
+        table_id, row_name = row.row_id.rsplit(":", 1)
+        return {f"{table_id}__update": row_name}
+
+    def _checked(self, details: dict, row: ListRow, html: str) -> dict:
+        """Only accept details that name the notification we asked for: never an empty form or another one's text."""
+        got = norm_notification(details.get("notification_no"))
+        if got != row.notification_no:
+            self.client.debug(f"tips{self.level}-details", html)
+            raise TafePageError(f"TAFE opened notification {got} instead of {row.notification_no}." if got
+                                else "TAFE answered with an empty details form.")
+        return details
+
     def _details_tips1(self, row: ListRow) -> dict:
         if not row.link_id or not row.keyid:
             raise TafePageError("This TIPS I row has no 'View Details' link.")
         p = self.form.prefix
         raw_no = row.cells.get("notification_no") or row.notification_no
         updates = self._ajax(row.link_id, f"{row.link_id} {self.form.id}", f"{p}:disjointForm:modalDialog",
-                             extra={"keyid": row.keyid, "notificationNo": raw_no})
+                             extra={"keyid": row.keyid, "notificationNo": raw_no, **self._clicked(row)})
         html = "".join(v for k, v in updates.items() if "ViewState" not in k)
         if "taskViewForm" not in html:
             self.client.debug("tips1-details", html)
             raise TafePageError("The TAFE details popup did not contain the notification form.")
-        return parse_tips1_details(html)
+        return self._checked(parse_tips1_details(html), row, html)
 
     def _details_tips2(self, row: ListRow) -> dict:
         """TIPS II "View Details" (as seen on the live portal, 14/12/2026): the link only selects the row and then
@@ -208,19 +229,13 @@ class TipsList:
         fields = dict(self.form.fields)
         fields["__fc"] = f"{row.row_id}:hiddenCommand"
         fields["keyid"] = row.row_key
+        fields.update(self._clicked(row))
         html = c.post(self.form.action, fields)          # follows the 303 to the details page
         self.stale = True                                 # we left the list page
-        if "staticCell114211" not in html and self.search:
-            from ...config import get_settings
-            s = get_settings()
-            q = {"wmp_rt": "render", "passPlantValue": self.search.plant,
-                 "passFromDateValue": fmt(self.search.date_from), "passToDateValue": fmt(self.search.date_to),
-                 "passVendorValue": s.tafe_vendor, "passTypeValue": "ALL", "keyid": row.row_key}
-            html = c.get(f"{TIPS2_DETAILS_PAGE}?{urlencode(q)}")
         if "staticCell114211" not in html:
             c.debug("tips2-details", html)
             raise TafePageError("The TIPS II report page could not be opened from the list.")
-        return parse_tips2_details(html)
+        return self._checked(parse_tips2_details(html), row, html)
 
 
 # ---------------------------------------------------------------- detail parsers
@@ -252,7 +267,7 @@ def parse_tips1_details(html: str) -> dict:
         value = clean(full[len(label):]) if label and full.startswith(label) else full
         props.append([label, value, el["id"].rsplit(":", 1)[-1]])
     by_id = {p[2]: p[1] for p in props}
-    return {"source": "tips1_popup", "defects": defects, "fields": fields,
+    return {"source": "tips1_popup", "notification_no": by_id.get("propertyLine1"), "defects": defects, "fields": fields,
             "properties": [[a, b] for a, b, _ in props if a or b],
             "received_qty": by_id.get("propertyLine111"), "person_responsible": by_id.get("propertyLine1112")}
 
@@ -274,6 +289,8 @@ def _table_rows(s, suffix: str) -> dict | None:
 
 def parse_tips2_details(html: str) -> dict:
     s = soup(html)
+    # The page header has cells with the same names ("Welcome, ..."), so look inside the report's own form only.
+    s = s.find("form", id=re.compile(r":defaultForm1$")) or s
 
     def cell(ending):
         el = s.find(id=re.compile(r":" + ending + r"$"))
@@ -286,7 +303,7 @@ def parse_tips2_details(html: str) -> dict:
         t = _table_rows(s, ":" + name)
         if t and t["rows"]:
             tables[label] = t
-    return {"source": "tips2_report", "defects": [_strip_star(what)] if what else [],
+    return {"source": "tips2_report", "notification_no": cell("staticCell1142"), "defects": [_strip_star(what)] if what else [],
             "lot_size": cell("staticCell11112"), "team_leader": cell("staticCell"), "originator": cell("staticCell114111"),
             "part_number": cell("staticCell7"), "tables": tables}
 
@@ -295,7 +312,6 @@ def parse_tips2_details(html: str) -> dict:
 
 def read_response_times(client: TafeClient, date_from: date, date_to: date, plant: str) -> dict[str, dict]:
     """{notification no: {priority_type, days_...}} from 'Rejection Notfn Resp time analysis'."""
-    from .jsf import norm_notification
     html = client.get(RESP_TIME_PAGE)
     form = find_form(html, client.base, contains="dateInput1__date", button="button")
     out: dict[str, dict] = {}
@@ -309,8 +325,7 @@ def read_response_times(client: TafeClient, date_from: date, date_to: date, plan
         form.set("htmlSelectOneMenu", priority)
         lst = TipsList(client, level)
         lst.form = form
-        button = f"{form.id}:button"
-        updates = lst._ajax(button, f"{button} {form.id}", form.id)
+        updates = lst._fetch()
         table = parse_table("".join(updates.values()), ":asyncTable")
         rows = table.rows if table else []
         if table and table.total and table.total > len(rows):

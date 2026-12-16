@@ -308,6 +308,40 @@ def test_repeat_warning_and_tips2_description(admin, tafe):
     assert all("repeat" in x for x in (feed.get("complaints") or feed.get("items") or []))
 
 
+def test_details_need_the_clicked_row_and_the_right_notification(admin, tafe):
+    """Live TAFE answers with an empty form unless the request lists the clicked row. An empty form, or a form
+    for another notification, must be an error and never be saved as this notification's details."""
+    from app.services.tafe.client import TafeClient
+    from app.services.tafe.jsf import TafePageError
+    from app.services.tafe.reader import TipsList
+    client = TafeClient()
+    try:
+        client.login()
+        for level, no, text in (("I", "6000310814", tafe.tips1[0]["defects"][0]), ("II", "220013456", tafe.tips2[0]["defects"][0])):
+            lst = TipsList(client, level)
+
+            def row():
+                return next(r for r in lst.run_search(TODAY - timedelta(days=30), TODAY, "1030").rows if r.notification_no == no)
+            d = lst.details(row())
+            assert d["defects"] == [text] and d["notification_no"] == no
+            if level == "II":
+                assert d["team_leader"] == "Ravi"   # the report's own cell, not the page header's
+            lst._clicked = lambda r: {}
+            with pytest.raises(TafePageError, match="empty details form"):
+                lst.details(row())
+        lst = TipsList(client, "I")
+        pages = lst.run_search(TODAY - timedelta(days=30), TODAY, "1000")       # more than one page of 10
+        assert len(pages.rows) == 12 and pages.duplicates == int(tafe.duplicate_first)
+        assert lst.details(pages.rows[-1])["defects"] == ["Thread damage M12"]
+        r = lst.run_search(TODAY - timedelta(days=30), TODAY, "1030").rows[0]
+        tafe.wrong_popup = True
+        with pytest.raises(TafePageError, match="instead of"):
+            lst.details(r)
+    finally:
+        tafe.wrong_popup = False
+        client.close()
+
+
 def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic):
     import json as _json
     from app.config import get_settings

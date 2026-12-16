@@ -28,6 +28,8 @@ class State:
         self.tips2 = []
         self.page_size = 10
         self.duplicate_first = False
+        self.wrong_popup = False
+        self.first = 0    # TAFE remembers the page of the last list
 
 
 STATE = State()
@@ -60,14 +62,13 @@ def list_form(level, table=""):
         f, action, company = "jsfwmp5318733:defaultForm", L2 + "?wmp_tc=5318733&amp;wmp_rt=action&amp;wmp_tv=TV&amp;__ns=wmp5318733", False
     comp = (opts(f"{f}:htmlInputText7", [("", "Select Company"), ("TAFE", "TAFE")]) +
             f'<input type="hidden" name="{f}:htmlInputText7__enabled" value="true"/>') if company else ""
-    paging = (f'<input type="hidden" name="{f}:asyncTable__first" value="0"/>'
-              f'<input type="hidden" name="{f}:asyncTable__rows" value="{STATE.page_size}"/>') if table else ""
+    # As on the live portal, the paging and "__update" fields are NOT in the HTML: TAFE's page script adds them.
     return f"""<form id="{f}" name="{f}" method="post" action="{action}">
 <input type="hidden" name="{f}" value="TOKEN-{level}"/>
 <input type="text" name="{f}:dateInput123545__date" value=""/><input type="text" name="{f}:dateInput__date" value=""/>
 {comp}{opts(f"{f}:htmlInputText4", PLANTS)}<input type="hidden" name="{f}:htmlInputText4__enabled" value="true"/>
 {opts(f"{f}:htmlInputText3", TYPES)}<input type="hidden" name="{f}:htmlInputText3__enabled" value="true"/>
-<input type="hidden" name="__fc" value=""/>{paging}
+<input type="hidden" name="__fc" value=""/>
 <button type="button" id="{f}:button">Fetch</button><a id="{f}:excelCommandButton">Export</a>
 {table}<input type="hidden" name="{f.split(':')[0]}:javax.faces.ViewState" value="VS-{level}"/></form>"""
 
@@ -118,12 +119,16 @@ def partial(updates):
     return f'<?xml version="1.0" encoding="UTF-8"?><partial-response><changes>{ups}</changes></partial-response>'
 
 
+BLANK = {"no": "", "qty": "", "part": "", "defects": [""]}   # TAFE's answer when it does not know the clicked row
+
+
 def details_popup(n):
     defects = "".join(f'<tr id="jsfwmp11964:taskViewForm:asyncTable:__row{i}"><td><span id="jsfwmp11964:taskViewForm:asyncTable:__row{i}:htmlOutputText2">*) {x}</span></td></tr>'
                       for i, x in enumerate(n["defects"]))
     root = n.get("root", {})
     tas = "".join(f'<textarea name="jsfwmp11964:taskViewForm:{k}" readonly>{v}</textarea>' for k, v in root.items())
     return f"""<div id="jsfwmp11978:disjointForm:modalDialog"><form id="jsfwmp11964:taskViewForm">
+<div id="jsfwmp11964:taskViewForm:propertyLine1"><label>Notification No. :</label><span>{n['no']}</span></div>
 <div id="jsfwmp11964:taskViewForm:propertyLine111"><label>Received Qty</label><span>{n['qty']} PC</span></div>
 <div id="jsfwmp11964:taskViewForm:propertyLine1112"><label>Person Responsible</label><span>QM-022~Ashwin K (QM-022)</span></div>
 <table id="jsfwmp11964:taskViewForm:asyncTable"><tr><th>Defect Description List</th></tr>{defects}</table>{tas}
@@ -133,7 +138,8 @@ def details_popup(n):
 def tips2_report(n):
     p = "jsfwmp5318820:defaultForm1"
     why = "".join(f'<tr id="{p}:tabs:asyncTable:__row{i}"><td>{w}</td></tr>' for i, w in enumerate(n.get("whys", [])))
-    return f"""<html><body><form id="{p}"><div id="{p}:staticCell114211">{n['defects'][0]}</div>
+    return f"""<html><body><form id="jsfwmp3578537:defaultForm"><div id="jsfwmp3578537:defaultForm:staticCell">Welcome, vendor</div></form>
+<form id="{p}"><div id="{p}:staticCell">Ravi</div><div id="{p}:staticCell1142">{n['no']}</div><div id="{p}:staticCell114211">{n['defects'][0]}</div>
 <div id="{p}:staticCell11112">{n['qty']}</div><div id="{p}:staticCell7">{n['part']}</div>
 <table id="{p}:tabs:asyncTable"><tr><th>Why</th></tr>{why}</table></form><p>Logout</p></body></html>"""
 
@@ -243,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
             if level == "II" and fc.endswith(":hiddenCommand"):
                 key = fields.get("keyid", "")
                 assert fc.endswith(f"__row{key}:hiddenCommand"), "keyid must equal the row key"
+                if f"__row{key}" not in fields.get(f + ":asyncTable__update", "").split(","):
+                    return self._send(tips2_report(BLANK))
                 self.send_response(303)
                 self.send_header("Location", f"/DICAReportDetailsPortlet?wmp_rt=render&keyid={key}&passPlantValue=1030")
                 self.send_header("Content-Length", "0")
@@ -253,16 +261,22 @@ class Handler(BaseHTTPRequestHandler):
             if src.endswith(":link"):
                 n = next((n for n in STATE.tips1 if n["no"] == fields.get("notificationNo")), None)
                 assert n and fields.get("keyid") == "K" + n["no"], "wrong keyid"
+                if src.split(":")[-2] not in fields.get(f + ":asyncTable__update", "").split(","):
+                    n = BLANK
+                elif STATE.wrong_popup:
+                    n = {**n, "no": "999999999"}
                 return self._send(partial({f"{p}:disjointForm:modalDialog": details_popup(n),
                                            f"{p}:javax.faces.ViewState:0": "VS-NEW"}), "text/xml")
             rows = rows_for(level, fields)
             if src.endswith(":asyncTable"):
-                first, size = int(fields[f + ":asyncTable__first"]), int(fields[f + ":asyncTable__rows"])
+                first = STATE.first = int(fields.get(f + ":asyncTable__first", 0))   # missing: page 1 again
+                size = int(fields.get(f + ":asyncTable__rows", STATE.page_size))
                 page = rows[first:first + size]
                 return self._send(partial({f + ":asyncTable": table_html(level, page, first, len(rows)),
                                            f"{p}:javax.faces.ViewState:0": "VS-NEW"}), "text/xml")
-            page = rows[:STATE.page_size]
-            return self._send(partial({f: list_form(level, table_html(level, page, 0, len(rows))),
+            first = STATE.first = int(fields.get(f + ":asyncTable__first", STATE.first))   # like TAFE: remembered
+            page = rows[first:first + STATE.page_size]
+            return self._send(partial({f: list_form(level, table_html(level, page, first, len(rows))),
                                        f"{p}:javax.faces.ViewState:0": "VS-NEW"}), "text/xml")
         if path == P1:
             f = "jsfwmp11979:defaultForm"

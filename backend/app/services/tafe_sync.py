@@ -386,7 +386,7 @@ def _unit_complaints(db, stats, note):
                                        or jload(n.detail, {}).get("_dismissed")):
             continue   # old (history only) or deleted on purpose
         c = db.get(Complaint, n.complaint_id) if n.complaint_id else None
-        if c is not None and c.tafe_synced_at and n.updated_at and n.updated_at <= c.tafe_synced_at:
+        if c is not None and c.tafe_synced_at and n.updated_at and n.updated_at < c.tafe_synced_at:   # "<": times are whole seconds
             continue
         c, created, changed = apply_notification(db, n)
         if created:
