@@ -1,5 +1,5 @@
 """Rejection Hub: TAFE sync (against a stand-in TAFE Channel), field locks, history import, analytics,
-and process documents."""
+process documents (the AI root-cause suggestion was removed)."""
 import io
 import json
 import os
@@ -42,6 +42,10 @@ def tafe(admin):
     st.tips2 = [{"no": "220013456", "type": "N7", "date": ddmm(8), "part": "1826A12301", "desc": "ASSY. PIPE", "qty": 10,
                  "lot": "000000000000", "plant": "1030", "rtype": "Rework", "status": "PENDING WITH VENDOR",
                  "defects": ["Pitch distance oversize"], "whys": ["Bending program offset", "No first-off check"]}]
+    # TAFE complaints other test modules already left in the shared test database: the counts below are this
+    # module's own (so the result does not depend on the order the modules run in)
+    st.before_tafe = admin.get("/api/admin/complaints?source=tafe&page_size=1", headers=H).json()["total"]
+    st.before_analytics_tafe = admin.get("/api/admin/analytics", headers=H).json()["totals"]["from_tafe"]
     yield st
     server.shutdown()
     for k, v in old.items():
@@ -57,7 +61,7 @@ ALLOWED_PRESSES = (":htmlCommandButton2", ":htmlCommandButton3", ":button", ":li
 
 def test_sync_reads_tafe_and_creates_draft_complaints(admin, tafe):
     tafe.duplicate_first = True   # the real TAFE list showed one notification on two rows
-    r = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H)
+    r = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H)
     assert r.status_code == 200, r.text
     run = r.json()
     assert run["status"] == "done", run["log"]
@@ -69,7 +73,7 @@ def test_sync_reads_tafe_and_creates_draft_complaints(admin, tafe):
     assert not any(p.endswith((":htmlCommandButton", ":htmlCommandButton1")) for p in tafe.pressed)
 
     lst = admin.get("/api/admin/complaints?source=tafe&page_size=100", headers=H).json()
-    assert lst["total"] == 15
+    assert lst["total"] - tafe.before_tafe == 15
     row = next(x for x in lst["items"] if x["notification_no"] == "6000310814")
     assert row["status"] == "draft" and row["needs_photos"] and row["tips_level"] == "I"
     d = admin.get(f"/api/admin/complaints/{row['id']}", headers=H).json()
@@ -87,11 +91,11 @@ def test_sync_reads_tafe_and_creates_draft_complaints(admin, tafe):
 
 def test_second_sync_does_not_duplicate_and_reads_no_details_again(admin, tafe):
     before = len(tafe.pressed)
-    run = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H).json()
+    run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H).json()
     assert run["status"] == "done"
     assert run["stats"]["complaints_created"] == 0 and run["stats"]["details_read"] == 0
     assert not any(p.endswith(":link") for p in tafe.pressed[before:])
-    assert admin.get("/api/admin/complaints?source=tafe", headers=H).json()["total"] == 15
+    assert admin.get("/api/admin/complaints?source=tafe", headers=H).json()["total"] - tafe.before_tafe == 15
 
 
 def _complaint(admin, no):
@@ -108,7 +112,7 @@ def test_edited_field_is_locked_and_tafe_change_becomes_a_conflict(admin, tafe):
     # TAFE changes both the qty (not locked) and the defect text (locked); details are read again (status changed)
     n = tafe.tips1[0]
     n["qty"], n["status"], n["defects"] = 3, "CLOSED", ["flange cylinder welding inclined 5 deg"]
-    run = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H).json()
+    run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H).json()
     assert run["status"] == "done"
     d = _complaint(admin, "6000310814")
     assert d["parts"][0]["quantity_rejected"] == 3                                  # unlocked: updated
@@ -125,7 +129,7 @@ def test_edited_field_is_locked_and_tafe_change_becomes_a_conflict(admin, tafe):
 def test_session_expiry_signs_in_again(admin, tafe):
     tafe.expire_next_ajax = True
     logins = tafe.logins
-    run = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H).json()
+    run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H).json()
     assert run["status"] == "done", run["log"]
     assert tafe.logins >= logins + 2
     assert any("signing in again" in line for line in run["log"])
@@ -136,7 +140,7 @@ def test_wrong_password_fails_cleanly(admin, tafe):
     os.environ["TAFE_PASS"] = "wrong"
     get_settings.cache_clear()
     try:
-        run = admin.post("/api/admin/sync/start", json={"days": 5}, headers=H).json()
+        run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 5}, headers=H).json()
         assert run["status"] == "failed" and "did not accept the sign-in" in run["error"]
         assert "wrong" not in json.dumps(run)
     finally:
@@ -202,7 +206,7 @@ def test_slots_and_cron_guard(admin, tafe, monkeypatch):
 def test_deleted_tafe_complaint_is_not_created_again(admin, tafe):
     d = _complaint(admin, "6000320012")
     assert admin.delete(f"/api/admin/complaints/{d['id']}", headers=H).status_code == 200
-    run = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H).json()
+    run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H).json()
     assert run["status"] == "done" and run["stats"]["complaints_created"] == 0
     assert admin.get("/api/admin/complaints?q=6000320012", headers=H).json()["total"] == 0
 
@@ -251,10 +255,13 @@ def test_history_import_and_analytics(admin, tafe):
     cats = {p["category"]: p["count"] for p in a["pareto"]}
     assert cats["Leak"] >= 2 and cats["Paint / CED"] == 1 and cats["Crack"] == 1   # Leak + Leakage merged
     assert a["pareto"][-1]["cum_pct"] == 100.0
-    assert a["totals"]["from_register"] == 5 and a["totals"]["from_tafe"] == 15
+    assert a["totals"]["from_register"] == 5 and a["totals"]["from_tafe"] - tafe.before_analytics_tafe == 15
     top = {p["part_number"]: p for p in a["top_parts"]}
     assert top["1826A12301"]["count"] == 5          # 3 register + 2 TAFE (TIPS I + TIPS II)
-    assert any(x["part_number"] == "1826A12301" for x in a["repeat_alerts"])
+    # repeat alert, in a window ending today (other test modules add complaints with later dates, which would move
+    # the default window - it ends at the newest complaint - past this module's records)
+    alerts = admin.get(f"/api/admin/analytics?date_to={TODAY.isoformat()}", headers=H).json()["repeat_alerts"]
+    assert any(x["part_number"] == "1826A12301" for x in alerts)
     bad = admin.post("/api/admin/history/import", files={"file": ("x.xlsx", b"not excel", "application/octet-stream")}, headers=H)
     assert bad.status_code == 400
 
@@ -287,7 +294,7 @@ def pfd_xlsx() -> bytes:
     return buf.getvalue()
 
 
-def test_process_docs(admin, tafe):
+def test_process_docs_upload(admin, tafe):
     files = {"file": ("pfd-cp.xlsx", pfd_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
     r = admin.post("/api/admin/process-docs", files=files, headers=H)
     assert r.status_code == 201, r.text
@@ -296,6 +303,19 @@ def test_process_docs(admin, tafe):
     assert all(d["applies_to"] == "1826A12301" for d in docs)
     cp = admin.get(f"/api/admin/process-docs/{[d for d in docs if d['doc_type'] == 'control_plan'][0]['id']}", headers=H).json()
     assert any("Weld angle" in row["text"] and row.get("op") == "90" for row in cp["rows"])   # op carried down
+
+
+def test_root_cause_suggestion_is_removed(admin, tafe):
+    """The AI root-cause suggestion no longer exists: no routes, no service, no sync step."""
+    import importlib.util
+    d = _complaint(admin, "220013456")
+    pid = d["parts"][0]["id"]
+    assert admin.get(f"/api/admin/parts/{pid}/root-cause", headers=H).status_code == 404
+    assert admin.post(f"/api/admin/parts/{pid}/root-cause/generate", headers=H).status_code in (404, 405)
+    assert admin.post("/api/admin/root-cause/1/accept", headers=H).status_code in (404, 405)
+    assert importlib.util.find_spec("app.services.root_cause") is None
+    from app.config import get_settings
+    assert not hasattr(get_settings(), "tafe_auto_root_cause")
 
 
 def test_repeat_warning_and_tips2_description(admin, tafe):
@@ -308,38 +328,25 @@ def test_repeat_warning_and_tips2_description(admin, tafe):
     assert all("repeat" in x for x in (feed.get("complaints") or feed.get("items") or []))
 
 
-def test_details_need_the_clicked_row_and_the_right_notification(admin, tafe):
-    """Live TAFE answers with an empty form unless the request lists the clicked row. An empty form, or a form
-    for another notification, must be an error and never be saved as this notification's details."""
-    from app.services.tafe.client import TafeClient
-    from app.services.tafe.jsf import TafePageError
-    from app.services.tafe.reader import TipsList
-    client = TafeClient()
+def test_sync_makes_no_root_cause_ai_call(admin, tafe, fake_anthropic, monkeypatch):
+    """With TAFE AI on, a sync still never asks Claude for a root cause (that feature was removed)."""
+    from app.config import get_settings
+    fake, _ = fake_anthropic
+    fake.mode, fake.requests[:] = "ok", []
+    monkeypatch.setattr(get_settings(), "tafe_auto_ai", True)
+    # one new notification on a date no other test uses, so only it is in this sync's scope
+    row = {"no": "6000390001", "type": "A1", "date": "01/12/2027", "part": "1826A12301", "desc": "ASSY. PIPE", "qty": 1,
+           "lot": "", "plant": "1030", "rtype": "Assembly Rejection", "status": "", "defects": ["Weld leak at nut end"]}
+    tafe.tips1.append(row)
     try:
-        client.login()
-        for level, no, text in (("I", "6000310814", tafe.tips1[0]["defects"][0]), ("II", "220013456", tafe.tips2[0]["defects"][0])):
-            lst = TipsList(client, level)
-
-            def row():
-                return next(r for r in lst.run_search(TODAY - timedelta(days=30), TODAY, "1030").rows if r.notification_no == no)
-            d = lst.details(row())
-            assert d["defects"] == [text] and d["notification_no"] == no
-            if level == "II":
-                assert d["team_leader"] == "Ravi"   # the report's own cell, not the page header's
-            lst._clicked = lambda r: {}
-            with pytest.raises(TafePageError, match="empty details form"):
-                lst.details(row())
-        lst = TipsList(client, "I")
-        pages = lst.run_search(TODAY - timedelta(days=30), TODAY, "1000")       # more than one page of 10
-        assert len(pages.rows) == 12 and pages.duplicates == int(tafe.duplicate_first)
-        assert lst.details(pages.rows[-1])["defects"] == ["Thread damage M12"]
-        r = lst.run_search(TODAY - timedelta(days=30), TODAY, "1030").rows[0]
-        tafe.wrong_popup = True
-        with pytest.raises(TafePageError, match="instead of"):
-            lst.details(r)
+        run = admin.post("/api/admin/sync/start", json={"confirmed": True, "date_from": "2027-12-01",
+                                                        "date_to": "2027-12-01"}, headers=H).json()
     finally:
-        tafe.wrong_popup = False
-        client.close()
+        tafe.tips1.remove(row)
+    assert run["status"] == "done" and run["stats"]["complaints_created"] == 1
+    assert any(s["kind"] == "ai" for s in run["steps"])           # the AI step ran ...
+    assert not any("root cause" in str(r["body"]).lower() or "root-cause" in str(r["body"]).lower() for r in fake.requests)
+    assert not any("root-cause" in line or "root cause" in line for line in run["log"])
 
 
 def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic):
@@ -351,7 +358,7 @@ def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic)
     st = tafe
     st.tips1.append({"no": "6000399999", "type": "A1", "date": ddmm(3), "part": "1826A12301", "desc": "ASSY. PIPE",
                      "qty": 4, "lot": "", "plant": "1030", "rtype": "Assembly Rejection", "status": "", "defects": []})
-    run = admin.post("/api/admin/sync/start", json={"days": 30}, headers=H).json()
+    run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H).json()
     assert any("no defect text" in line for line in run["log"])
     d = _complaint(admin, "6000399999")
     assert d["parts"][0]["description"].startswith("[Waiting")
@@ -365,6 +372,8 @@ def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic)
     s = get_settings()
     old = s.auto_translate, s.auto_approve_translations
     s.auto_translate = s.auto_approve_translations = True
+    from .test_auto_translate import set_mode
+    set_mode("auto_approve")       # this test checks automatic approval (mode B; the default is A)
     try:
         with SessionLocal() as db:
             c = db.get(Complaint, d["id"])
@@ -380,11 +389,12 @@ def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic)
         assert d["tafe"]["description_estimated"] and d["tafe"]["estimate"]["confidence"] == "medium"
         # TAFE's real text arrives later: it replaces the estimate
         st.tips1[-1]["defects"] = ["Brazing joint leak at nut end"]
-        admin.post("/api/admin/sync/start", json={"days": 30}, headers=H)
+        admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H)
         d = _complaint(admin, "6000399999")
         assert d["parts"][0]["description"] == "Brazing joint leak at nut end" and not d["tafe"]["description_estimated"]
     finally:
         s.auto_translate, s.auto_approve_translations = old
+        set_mode(None)
         fake.by_language = None
 
 

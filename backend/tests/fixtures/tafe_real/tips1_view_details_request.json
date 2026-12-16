@@ -1,0 +1,28 @@
+{
+  "_about": "Sanitised evidence: the ONE request a real browser sent for a TIPS I 'View Details' click on TAFE Channel (15/12/2026), which opened the record. Field NAMES in the order sent; portlet numbers shown as P; every token, key and record value removed. Only structural values are kept. __first and __rows were recorded as lengths only (1 and 2 characters, first page of 10 rows); 0 and 10 are inferred from that.",
+  "method": "POST (Faces partial/ajax)",
+  "fields": [
+    "P:searchResultsForm", "P:searchResultsForm:dateInput123545__date", "P:searchResultsForm:dateInput__date",
+    "P:searchResultsForm:htmlInputText7__enabled", "P:searchResultsForm:htmlInputText4__enabled",
+    "P:searchResultsForm:htmlInputText3__enabled", "P:searchResultsForm:asyncTable__update",
+    "P:searchResultsForm:asyncTable__firstByID", "P:searchResultsForm:asyncTable__first",
+    "P:searchResultsForm:asyncTable__rows", "P:searchResultsForm:hideablePanel__visible", "P:javax.faces.ViewState",
+    "P:searchResultsForm:htmlInputText7", "P:searchResultsForm:htmlInputText4", "P:searchResultsForm:htmlInputText3",
+    "__forms", "__fc", "keyid", "notificationNo", "P:javax.faces.source", "P:javax.faces.partial.execute",
+    "P:javax.faces.partial.render", "P:javax.faces.partial.ajax", "P:javax.faces.behavior.event"
+  ],
+  "structural_values": {
+    "P:searchResultsForm:asyncTable__update": "__row0,__row1,__row2,__row3,__row4,__row5,__row6,__row7,__row8,__row9",
+    "P:searchResultsForm:asyncTable__firstByID": "",
+    "P:searchResultsForm:asyncTable__first": "0",
+    "P:searchResultsForm:asyncTable__rows": "10",
+    "__fc": "P:searchResultsForm:asyncTable:__row0:link",
+    "P:javax.faces.source": "P:searchResultsForm:asyncTable:__row0:link",
+    "P:javax.faces.partial.execute": "P:searchResultsForm:asyncTable:__row0:link P:searchResultsForm",
+    "P:javax.faces.partial.render": "P:disjointForm:modalDialog",
+    "P:javax.faces.partial.ajax": "true",
+    "P:javax.faces.behavior.event": "action"
+  },
+  "reply_updates": ["P:disjointForm:modalDialog", "P:javax.faces.ViewState:0"],
+  "app_before_fix_missing": ["asyncTable__update", "asyncTable__firstByID", "asyncTable__first", "asyncTable__rows"]
+}

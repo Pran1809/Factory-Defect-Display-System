@@ -84,12 +84,27 @@ def conflicts(c: Complaint) -> dict:
     return jload(c.tafe_conflicts, {})
 
 
-def apply_notification(db: Session, n: TafeNotification) -> tuple[Complaint, bool, list[str]]:
-    """Create or update the complaint of one notification. Returns (complaint, created, changed field keys)."""
+_LOOKUP = object()
+
+
+def unchanged(c: Complaint, n: TafeNotification) -> bool:
+    """True when TAFE says exactly what it said at the complaint's last sync: applying it would change nothing."""
+    prev = jload(c.tafe_values, {})
+    return (all(prev.get(k) == v for k, v in values_from(n).items())
+            and c.notification_type == n.notification_type and c.tips_level == n.tips_level
+            and c.tafe_status == n.status and n.complaint_id == c.id)
+
+
+def apply_notification(db: Session, n: TafeNotification, complaint=_LOOKUP) -> tuple[Complaint, bool, list[str]]:
+    """Create or update the complaint of one notification. Returns (complaint, created, changed field keys).
+    `complaint`: the notification's complaint when the caller has already loaded it (None: it has none yet)."""
     vals = values_from(n)
-    c = db.get(Complaint, n.complaint_id) if n.complaint_id else None
-    if c is None:
-        c = db.query(Complaint).filter(Complaint.notification_no == n.notification_no).one_or_none()
+    if complaint is not _LOOKUP:
+        c = complaint
+    else:
+        c = db.get(Complaint, n.complaint_id) if n.complaint_id else None
+        if c is None:
+            c = db.query(Complaint).filter(Complaint.notification_no == n.notification_no).one_or_none()
     created = c is None
     now = utcnow()
     if created:

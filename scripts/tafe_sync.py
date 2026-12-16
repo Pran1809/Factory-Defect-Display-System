@@ -1,5 +1,5 @@
 """Run a TAFE Channel sync from the PC, without any time limit. Use it for the first big backfill of past years
-(the complaint history for repeat warnings and the AI), or whenever you want a sync from the command line.
+(history for analytics and repeat alerts), or whenever you want a sync from the command line.
 
 Usage (from the project folder, with the project's Python):
   backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py                       -> the last TAFE_SYNC_DAYS days

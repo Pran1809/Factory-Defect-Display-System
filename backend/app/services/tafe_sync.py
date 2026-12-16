@@ -4,24 +4,31 @@ A run is a list of small UNITS (one TAFE search each, then "complaints", then "a
 budget is used (Vercel: a few minutes per call), saves which units are done, and the next call continues. On the PC
 there is no budget and a run finishes in one go.
 
-Scheduled runs: one per slot (TAFE_SYNC_TIMES, India time). A slot's run that failed is retried (up to 3 tries,
-10 minutes apart) by later ticks of the same slot; an unfinished one is continued.
+Scheduled runs (Auto Sync): one per slot (TAFE_SYNC_TIMES, India time), and each reads ONLY YESTERDAY's
+notifications (the previous calendar day in India, not the last 24 hours). A slot's run that failed, or finished
+with some searches failed ("incomplete"), is retried (up to 3 tries, 10 minutes apart) by later ticks of the same
+slot; only the failed searches are read again. An unfinished run is continued.
+Manual runs (Sync now, the PC script) read whatever dates the person asks for.
+
+A run only creates / updates complaints and runs the AI for notifications of ITS OWN dates (or listed by it), so a
+yesterday-only run never touches older records.
 """
-import json
 import logging
+import os
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
 from ..db import utcnow
 from ..models import PUBLISHED, TAFE, Complaint, SyncRun, TafeNotification
 from .tafe.client import OutOfTime, TafeClient, TafeLoginError
 from .tafe.jsf import SessionExpired, TafeError, clean_lot, norm_notification, parse_date, parse_int
-from .tafe_complaints import ai_process, apply_notification, jdump, jload, needs_ai
+from .tafe_complaints import ai_process, apply_notification, jdump, jload, needs_ai, unchanged
 
 log = logging.getLogger("tafe_sync")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -29,6 +36,11 @@ STALE_MINUTES = 15          # a "running" run without a heartbeat for this long 
 RETRY_MINUTES = 10
 MAX_TRIES = 3
 SLOT_HOURS = 4              # a slot's run may be started / continued / retried this long after its time
+UNIT_TRIES = max(1, int(os.environ.get("TAFE_UNIT_TRIES", "2")))   # tries per failing TAFE search in one call (1: no retry)
+SESSION_KEEP_SECONDS = 600  # an unfinished run keeps its signed-in TAFE session this long for its next call
+PROGRESS_SECONDS = 2.0      # the live progress is saved at most this often while details are read
+RETRYABLE = ("failed", "incomplete")
+PLANT_NAMES = {"1000": "Madurai K Patti", "1030": "Doddaballapur"}
 
 
 class SyncBusy(Exception):
@@ -37,6 +49,45 @@ class SyncBusy(Exception):
 
 def now_ist() -> datetime:
     return datetime.now(IST)
+
+
+def yesterday_ist(now: datetime | None = None) -> date:
+    """The previous CALENDAR day in India (Asia/Kolkata, UTC+5:30, no daylight saving).
+    15/12 07:30 India time -> 14/12, also 01/01 -> 31/12 and 01/03 -> 28/02 (29/02 in a leap year).
+    A time without a zone is taken as India time."""
+    now = now or now_ist()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=IST)
+    return now.astimezone(IST).date() - timedelta(days=1)
+
+
+def _ddmmyyyy(iso: str) -> str:
+    return date.fromisoformat(iso).strftime("%d/%m/%Y")
+
+
+def plant_name(code: str) -> str:
+    return f"{PLANT_NAMES[code]} {code}" if code in PLANT_NAMES else f"plant {code}"
+
+
+# ---------------------------------------------------------------- signed-in sessions kept between calls
+
+_SESSIONS: dict[int, dict] = {}
+_SESSIONS_LOCK = threading.Lock()
+
+
+def _take_session(run_id: int) -> dict | None:
+    """The TAFE session this run used in its previous call (cookies, open lists), if it is recent."""
+    now = time.monotonic()
+    with _SESSIONS_LOCK:
+        for key, s in list(_SESSIONS.items()):
+            if now - s["at"] > SESSION_KEEP_SECONDS:
+                _SESSIONS.pop(key)["client"].close()
+        return _SESSIONS.pop(run_id, None)
+
+
+def _keep_session(run_id: int, client: TafeClient, lists: dict) -> None:
+    with _SESSIONS_LOCK:
+        _SESSIONS[run_id] = {"client": client, "lists": lists, "at": time.monotonic()}
 
 
 # ---------------------------------------------------------------- planning
@@ -59,17 +110,17 @@ def plan(date_from: date, date_to: date, plants: list[str]) -> list[dict]:
                 units.append({"kind": "tips", "level": level, "plant": p, "from": a.isoformat(), "to": b.isoformat()})
             units.append({"kind": "resp", "plant": p, "from": a.isoformat(), "to": b.isoformat()})
     units.append({"kind": "complaints"})
-    if s.tafe_auto_ai:
+    if s.tafe_auto_ai or s.auto_translate:   # AI tidy-up, and/or Hindi + Tamil for new or changed English
         units.append({"kind": "ai"})
     return units
 
 
 def unit_label(u: dict) -> str:
-    if u["kind"] == "tips":
-        return f"TIPS {u['level']} plant {u['plant']} {u['from']}..{u['to']}"
-    if u["kind"] == "resp":
-        return f"response times plant {u['plant']} {u['from']}..{u['to']}"
-    return u["kind"]
+    if u["kind"] in ("tips", "resp"):
+        dates = _ddmmyyyy(u["from"]) if u["from"] == u["to"] else f"{_ddmmyyyy(u['from'])} to {_ddmmyyyy(u['to'])}"
+        what = f"TIPS {u['level']}" if u["kind"] == "tips" else "Response times"
+        return f"{what}, {plant_name(u['plant'])}, {dates}"
+    return {"complaints": "Complaints", "ai": "AI steps"}.get(u["kind"], u["kind"])
 
 
 # ---------------------------------------------------------------- runs
@@ -126,6 +177,7 @@ def scheduled_tick(db: Session, now: datetime | None = None, budget: float | Non
     """Called by Vercel Cron and by the PC scheduler. Starts, continues or retries the current slot's run."""
     s = get_settings()
     now = now or now_ist()
+    now = now.replace(tzinfo=IST) if now.tzinfo is None else now.astimezone(IST)
     slot = current_slot(now, s.tafe_sync_times)
     if slot is None:
         return None
@@ -134,30 +186,38 @@ def scheduled_tick(db: Session, now: datetime | None = None, budget: float | Non
     if run is None:
         if busy_run(db):
             return None
-        to = now.date()
+        day = yesterday_ist(now)   # Auto Sync reads ONLY yesterday (India time)
         try:
-            run = create_run(db, key, "schedule", to - timedelta(days=s.tafe_sync_days - 1), to, s.tafe_plant_list)
+            run = create_run(db, key, "schedule", day, day, s.tafe_plant_list)
+            _log(run, f"Auto Sync: yesterday only, {day.strftime('%d/%m/%Y')} (India time)")
             db.commit()
         except IntegrityError:
             db.rollback()
             return None
     elif run.status == "done":
         return run
-    elif run.status == "failed":
+    elif run.status in RETRYABLE:
         if run.tries >= MAX_TRIES or (run.finished_at and run.finished_at > utcnow() - timedelta(minutes=RETRY_MINUTES)):
             return run
-        run.tries += 1
-        prog = jload(run.progress, {})
-        failed = prog.get("failed", {})
-        prog["done"] = [i for i in prog.get("done", []) if str(i) not in failed]
-        prog["failed"] = {}
-        run.progress, run.status = jdump(prog), "partial"
+        reopen_failed(run)
         _log(run, f"retry {run.tries} of {MAX_TRIES}")
         db.commit()
     try:
         return execute(db, run.id, budget)
     except SyncBusy:
         return run
+
+
+def reopen_failed(run: SyncRun) -> None:
+    """Retry a failed / incomplete run: the searches that failed are read again, and the complaint and AI steps run
+    again afterwards (so what the retried searches find also becomes complaints). Searches that worked are kept."""
+    prog = jload(run.progress, {})
+    failed, units = prog.get("failed", {}), prog.get("units", [])
+    prog["done"] = [i for i in prog.get("done", [])
+                    if str(i) not in failed and i < len(units) and units[i]["kind"] in ("tips", "resp")]
+    prog["failed"] = {}
+    run.progress, run.status, run.error = jdump(prog), "partial", None
+    run.tries += 1
 
 
 def current_slot(now: datetime, times: str) -> datetime | None:
@@ -177,7 +237,11 @@ def current_slot(now: datetime, times: str) -> datetime | None:
 # ---------------------------------------------------------------- execution
 
 def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
-    """Work on a run until it is finished or the time budget is used. Never raises for TAFE problems."""
+    """Work on a run until it is finished or the time budget is used. Never raises for TAFE problems.
+
+    Each TAFE search is one unit. A failing search is tried again once (after the session expired: signed in again,
+    up to twice); if it still fails it is recorded as FAILED with TAFE's message and the other searches go on.
+    A failed search is never counted as "no rows"."""
     s = get_settings()
     budget = s.sync_budget_seconds() if budget is None else budget
     deadline = None if budget is None else time.monotonic() + budget
@@ -185,63 +249,103 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
     prog = jload(run.progress, {})
     stats = jload(run.stats, {})
     units, done, failed = prog["units"], set(prog.get("done", [])), prog.get("failed", {})
-    client: TafeClient | None = None
-    lists: dict = {}
+    results = prog.setdefault("results", {})
+    seen = set(prog.get("seen", []))   # notification numbers this run's searches listed
+    kept = _take_session(run_id)
+    client: TafeClient | None = kept["client"] if kept else None
+    lists: dict = kept["lists"] if kept else {}
+    last_save = [0.0]
 
     def save(status: str | None = None, error: str | None = None):
-        prog["done"], prog["failed"] = sorted(done), failed
+        prog["done"], prog["failed"], prog["seen"] = sorted(done), failed, sorted(seen)
         run.progress, run.stats = jdump(prog), jdump(stats)
         run.heartbeat_at = utcnow()
         if status:
             run.status = status
-            if status in ("done", "failed"):
+            if status in ("done", "failed", "incomplete"):
                 run.finished_at = utcnow()
+                prog.pop("current", None)
+                run.progress = jdump(prog)
         if error is not None:
             run.error = error[:500] or None
         db.commit()
+        last_save[0] = time.monotonic()
 
     def note(msg):
         _log(run, msg)
 
+    def progress(text: str):
+        """Live progress for the Sync page (saved at most every PROGRESS_SECONDS)."""
+        prog["current"] = text
+        if client:
+            stats["requests"] = stats.get("requests", 0) + client.requests
+            client.requests = 0
+        if time.monotonic() - last_save[0] >= PROGRESS_SECONDS:
+            save()
+
+    if client:
+        client.deadline, client.note = deadline, note
+        note("continuing with the TAFE session of the previous call")
+    status = "partial"
     try:
         for i, u in enumerate(units):
             if i in done:
                 continue
             if deadline is not None and deadline - time.monotonic() < 25:
                 raise OutOfTime()
+            label = unit_label(u)
+            prog["current"] = label
+            save()
             if u["kind"] in ("tips", "resp"):
                 if client is None:
                     client = TafeClient(deadline, note)
+                if not client.logged_in:
                     client.login()
-                for attempt in (1, 2):
+                expired = errors = 0
+                while True:
                     try:
                         if u["kind"] == "tips":
-                            _unit_tips(db, client, lists, u, stats, note, deadline)
+                            results[str(i)] = _unit_tips(db, client, lists, u, stats, note, progress, seen)
                         else:
-                            _unit_resp(db, client, u, stats, note)
+                            results[str(i)] = _unit_resp(db, client, lists, u, stats, note)
                         failed.pop(str(i), None)
                         done.add(i)
+                        bad = results[str(i)].get("details_unreadable") or 0
+                        if bad:
+                            # Some details could not be read (e.g. TAFE showed an empty page): the search is reported
+                            # as FAILED with its counts, so Retry reads those details again. Those notifications get
+                            # no complaint until their details are read (see _unit_complaints).
+                            msg = (f"{bad} of {results[str(i)].get('details_needed', bad)} details could not be read "
+                                   "(empty or unexpected TAFE page)")
+                            failed[str(i)] = msg
+                            results[str(i)]["error"] = msg
+                            note(f"{label}: FAILED - {msg}")
                         break
-                    except SessionExpired:
-                        if attempt == 2:
-                            raise
-                        note("TAFE session expired, signing in again")
+                    except (TafeLoginError, OutOfTime):
+                        raise
+                    except SessionExpired as e:
+                        db.rollback()
                         lists.clear()
+                        expired += 1
+                        if expired > 2:
+                            _fail_unit(i, u, e, failed, done, results, note)
+                            client.logged_in = False   # the next search signs in again
+                            break
+                        note("TAFE session expired, signing in again")
                         client.login()
-                    except TafeLoginError:
-                        raise
-                    except OutOfTime:
-                        raise
                     except TafeError as e:
-                        failed[str(i)] = str(e)[:300]
-                        note(f"{unit_label(u)}: {e}")
-                        done.add(i)
-                        break
+                        db.rollback()
+                        lists.pop(u.get("level") if u["kind"] == "tips" else "resp_form", None)   # open it again
+                        errors += 1
+                        if errors >= UNIT_TRIES:
+                            _fail_unit(i, u, e, failed, done, results, note)
+                            break
+                        note(f"{label}: {e} Trying this search once more.")
             elif u["kind"] == "complaints":
-                _unit_complaints(db, stats, note)
+                results[str(i)] = _unit_complaints(db, run, stats, note)
                 done.add(i)
             elif u["kind"] == "ai":
-                if not _unit_ai(db, stats, note, deadline):
+                if not _unit_ai(db, run, stats, note, deadline, progress):
                     raise OutOfTime()
                 done.add(i)
             if client:
@@ -249,22 +353,31 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
                 client.requests = 0
             save()
         tafe_units = [i for i, u in enumerate(units) if u["kind"] in ("tips", "resp")]
-        all_failed = tafe_units and all(str(i) in failed for i in tafe_units)
-        if all_failed:
+        bad = [i for i in tafe_units if str(i) in failed]
+        if tafe_units and len(bad) == len(tafe_units):
             note("finished: every TAFE search failed")
+            status = "failed"
             save("failed", "Every TAFE search failed: " + next(iter(failed.values()), ""))
+        elif bad:
+            names = "; ".join(f"{unit_label(units[i])}: {failed[str(i)]}" for i in bad)
+            note(f"finished, but {len(bad)} of {len(tafe_units)} TAFE search(es) FAILED (not counted as zero rows): {names}")
+            status = "incomplete"
+            save("incomplete", f"{len(bad)} of {len(tafe_units)} TAFE searches failed. {names}")
         else:
-            note(f"finished ({len(failed)} search(es) had problems)" if failed else "finished")
-            save("done", "; ".join(list(failed.values())[:2]) if failed else "")
+            note("finished")
+            status = "done"
+            save("done", "")
     except OutOfTime:
         note("time for this call is used up; the sync continues in the next call")
         save("partial")
     except TafeLoginError as e:
         note(str(e))
+        status = "failed"
         save("failed", str(e))
     except Exception as e:  # noqa: BLE001 - a broken run must never stay "running"
         db.rollback()
         log.exception("sync %s crashed", run.run_key)
+        status = "failed"
         run = db.get(SyncRun, run_id)
         _log(run, f"stopped by an unexpected error: {type(e).__name__}: {str(e)[:200]}")
         run.status, run.finished_at, run.heartbeat_at = "failed", utcnow(), utcnow()
@@ -272,21 +385,38 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
         db.commit()
     finally:
         if client:
-            client.close()
+            if status == "partial" and client.logged_in:
+                _keep_session(run_id, client, lists)   # the next call goes on without signing in again
+            else:
+                client.close()
     from .realtime import hub
     hub.notify_changed()
     return run
 
 
-def _store_row(db: Session, level: str, row, stats) -> tuple[TafeNotification, bool]:
+NO_DEFECT_TEXT = "TAFE's details had no defect text"   # the page WAS read; TAFE itself has no text (not a failure of the page)
+
+
+def _fail_unit(i, u, error, failed, done, results, note):
+    msg = str(error)[:300]
+    failed[str(i)] = msg
+    results[str(i)] = {"error": msg}
+    done.add(i)
+    note(f"{unit_label(u)}: FAILED - {msg}")
+
+
+def _chunks(items: list, size: int = 500):
+    for k in range(0, len(items), size):
+        yield items[k:k + size]
+
+
+def _store_row(db: Session, level: str, row, stats, n: TafeNotification | None) -> tuple[TafeNotification, bool]:
+    """Save one list row. `n`: its stored notification (None: new). Returns (notification, needs its details)."""
     c = row.cells
-    n = db.execute(select(TafeNotification).where(TafeNotification.notification_no == row.notification_no)
-                   ).scalar_one_or_none()
     new = n is None
     if new:
         n = TafeNotification(notification_no=row.notification_no)
         db.add(n)
-        db.flush()   # the session does not autoflush: make the new row visible to the next lookup
         stats["new_notifications"] = stats.get("new_notifications", 0) + 1
     old_status = n.status
     n.tips_level = level
@@ -311,28 +441,34 @@ def _store_row(db: Session, level: str, row, stats) -> tuple[TafeNotification, b
     return n, needs
 
 
-def _unit_tips(db, client, lists, u, stats, note, deadline):
+def _unit_tips(db, client, lists, u, stats, note, progress, seen: set) -> dict:
     from .tafe.reader import TipsList
-    level = u["level"]
+    level, label = u["level"], unit_label(u)
     lst = lists.get(level)
     if lst is None:
         lst = lists[level] = TipsList(client, level)
     search = lst.run_search(date.fromisoformat(u["from"]), date.fromisoformat(u["to"]), u["plant"])
-    stats["listed"] = stats.get("listed", 0) + len(search.rows)
-    pending = []
+    retried_before = lst.detail_retries
+    nos = [r.notification_no for r in search.rows]
+    seen.update(nos)
+    stored = {}
+    for part in _chunks(nos):   # one query for the whole page of results instead of one per row
+        stored.update({n.notification_no: n for n in db.execute(
+            select(TafeNotification).where(TafeNotification.notification_no.in_(part))).scalars()})
+    pending, new = [], 0
     for row in search.rows:
-        n, needs = _store_row(db, level, row, stats)
+        n, needs = _store_row(db, level, row, stats, stored.get(row.notification_no))
+        new += row.notification_no not in stored
+        stored[row.notification_no] = n
         if needs:
             pending.append((row, n))
     db.commit()
-    extra = f" (TAFE listed {search.duplicates} of them more than once)" if search.duplicates else ""
-    note(f"{unit_label(u)}: {len(search.rows)} notification(s){extra}, {len(pending)} need details")
+    extra = f" (TAFE listed {search.duplicates} of them more than once; each is stored once)" if search.duplicates else ""
+    note(f"{label}: {len(search.rows)} notification(s) found{extra}, {new} new, {len(pending)} need details")
+    read = bad = unreadable = 0
     for k, (row, n) in enumerate(pending):
         client.check_time(40)
-        if level == "II" and lst.stale:
-            lst.run_search(search.date_from, search.date_to, search.plant)
-            fresh = {r.notification_no: r for r in lst.search.rows}
-            row = fresh.get(row.notification_no, row)
+        progress(f"{label}: details {k + 1} of {len(pending)}")
         try:
             d = lst.details(row)
         except SessionExpired:
@@ -340,13 +476,16 @@ def _unit_tips(db, client, lists, u, stats, note, deadline):
         except TafeError as e:
             n.details_error = str(e)[:300]
             stats["details_failed"] = stats.get("details_failed", 0) + 1
+            bad += 1
+            unreadable += 1
             note(f"details of {n.notification_no}: {e}")
             db.commit()
             continue
         defects = [x for x in (d.get("defects") or []) if x]
         if not defects:
-            n.details_error = "TAFE's details had no defect text"
+            n.details_error = NO_DEFECT_TEXT
             stats["details_failed"] = stats.get("details_failed", 0) + 1
+            bad += 1
             note(f"details of {n.notification_no}: no defect text found on the page")
             db.commit()
             continue
@@ -358,55 +497,218 @@ def _unit_tips(db, client, lists, u, stats, note, deadline):
         n.detail = jdump(d)
         n.details_fetched_at, n.details_error = utcnow(), None
         stats["details_read"] = stats.get("details_read", 0) + 1
+        read += 1
         db.commit()
+    retried = lst.detail_retries - retried_before
+    if pending:
+        note(f"{label}: details read for {read} of {len(pending)}" + (f", {bad} could not be read" if bad else "")
+             + (f" ({retried} read a second time after an empty or wrong TAFE page)" if retried else ""))
+    # counted only when the whole search finished, so a search tried again (session expired) is not counted twice
+    stats["listed"] = stats.get("listed", 0) + len(search.rows)
+    return {"found": len(search.rows), "new": new, "details_needed": len(pending), "details_read": read,
+            "details_failed": bad, "details_unreadable": unreadable, "details_retried": retried,
+            "duplicates": search.duplicates}
 
 
-def _unit_resp(db, client, u, stats, note):
-    from .tafe.reader import read_response_times
-    data = read_response_times(client, date.fromisoformat(u["from"]), date.fromisoformat(u["to"]), u["plant"])
+def _unit_resp(db, client, lists, u, stats, note) -> dict:
+    from .tafe.reader import OTHER_VENDORS, read_response_times
+    data = read_response_times(client, date.fromisoformat(u["from"]), date.fromisoformat(u["to"]), u["plant"],
+                               cache=lists)
+    others = data.pop(OTHER_VENDORS, 0)
+    other_note = f" ({others} row(s) of other vendor codes ignored)" if others else ""
     if not data:
-        note(f"{unit_label(u)}: no rows")
-        return
-    rows = db.execute(select(TafeNotification).where(TafeNotification.notification_no.in_(list(data)))).scalars().all()
-    for n in rows:
-        info = data[n.notification_no]
-        n.priority_type = info.get("priority_type") or n.priority_type
-        n.resp_days = jdump({k: v for k, v in info.items() if k.startswith("days_")})
+        note(f"{unit_label(u)}: 0 rows found" + other_note)
+        return {"found": 0, "updated": 0, "other_vendors": others}
+    changed = matched = mismatched = 0
+    for part in _chunks(list(data)):
+        for n in db.execute(select(TafeNotification).where(TafeNotification.notification_no.in_(part))).scalars():
+            info = data[n.notification_no]
+            row_date = parse_date(info.get("_date"))
+            if ((info.get("_plant") and n.plant and info["_plant"] != n.plant)
+                    or (row_date and n.notification_date and row_date != n.notification_date)):
+                mismatched += 1          # same number but another plant or date: never attached
+                log.warning("response time for %s not attached: page says plant %s, date %s; stored %s, %s",
+                            n.notification_no, info.get("_plant"), info.get("_date"), n.plant, n.notification_date)
+                continue
+            matched += 1
+            days = jdump({k: v for k, v in info.items() if k.startswith("days_")})   # TAFE's own text, e.g. "-"
+            priority = info.get("priority_type") or n.priority_type
+            if (n.priority_type, n.resp_days) != (priority, days):   # unchanged rows are not written again
+                n.priority_type, n.resp_days = priority, days
+                changed += 1
     db.commit()
-    note(f"{unit_label(u)}: {len(data)} row(s)")
+    missing = len(data) - matched - mismatched
+    note(f"{unit_label(u)}: {len(data)} row(s) found, {matched} matched, {changed} changed"
+         + (f", {missing} not in this app" if missing else "") + (f", {mismatched} NOT attached (plant/date differ)" if mismatched else "")
+         + other_note)
+    return {"found": len(data), "matched": matched, "updated": changed, "not_stored": missing, "mismatched": mismatched,
+            "other_vendors": others}
 
 
-def _unit_complaints(db, stats, note):
-    rows = db.execute(select(TafeNotification)).scalars().all()
-    oldest = date.today() - timedelta(days=get_settings().tafe_complaint_days)
-    made = updated = 0
+def _scope_rows(db: Session, run: SyncRun) -> list[TafeNotification]:
+    """The notifications this run may turn into / update complaints for: those dated inside its own dates, and
+    those its own searches listed (by number). A yesterday-only run therefore never changes older records."""
+    seen = jload(run.progress, {}).get("seen", [])
+    rows = {n.id: n for n in db.execute(select(TafeNotification).where(
+        TafeNotification.notification_date.between(run.date_from, run.date_to))).scalars()}
+    for part in _chunks(seen):
+        rows.update({n.id: n for n in db.execute(
+            select(TafeNotification).where(TafeNotification.notification_no.in_(part))).scalars()})
+    return sorted(rows.values(), key=lambda n: n.id)
+
+
+# Why a notification of a run got no new complaint. Checked in this order; each notification gets ONE outcome.
+SKIP_REASONS = {
+    "no_part_number": "no part number",
+    "no_date": "no notification date",
+    "older_than_window": "older than the {days}-day complaint window",
+    "deleted": "complaint deleted on purpose before",
+    "no_details": "TAFE details not read yet",
+    "failed": "could not be saved (error)",
+}
+HISTORY = "older_than_window"   # kept as historical notifications (analytics, AI), on purpose
+
+
+def skip_reason(n: TafeNotification, oldest: date) -> str | None:
+    """Why this notification (which has no complaint yet) gets no new complaint; None: it gets one."""
+    if not n.part_number:
+        return "no_part_number"
+    if not n.notification_date:
+        return "no_date"
+    if n.notification_date < oldest:
+        return "older_than_window"
+    if jload(n.detail, {}).get("_dismissed"):
+        return "deleted"
+    if not jload(n.defect_texts, []) and n.details_error != NO_DEFECT_TEXT:
+        return "no_details"    # its TAFE details could not be read (yet): no incomplete complaint until they are
+    return None
+
+
+def skipped_message(skipped: dict, days: int) -> str:
+    """'7 notifications skipped: 7 older than the 45-day complaint window. Retained as historical notifications.'"""
+    total = sum(skipped.values())
+    if not total:
+        return ""
+    parts = [f"{n} {SKIP_REASONS[k].format(days=days)}" for k, n in skipped.items() if n]
+    msg = f"{total} notification{'s' if total != 1 else ''} skipped: {', '.join(parts)}."
+    if skipped.get(HISTORY):
+        msg += (" Retained as historical notifications." if skipped[HISTORY] == total else
+                f" The {skipped[HISTORY]} older one(s) are retained as historical notifications.")
+    return msg
+
+
+def _unit_complaints(db, run, stats, note) -> dict:
+    """Turn this run's notifications into draft complaints. EVERY notification in the run's scope gets exactly one
+    outcome - created / updated / unchanged (it already has an up-to-date complaint) / skipped with a reason -
+    so the counts always add up to the number considered."""
+    rows = _scope_rows(db, run)
+    days = get_settings().tafe_complaint_days
+    oldest = date.today() - timedelta(days=days)
+    # load every complaint needed with two queries (not one per notification)
+    by_id, by_no = {}, {}
+    for part in _chunks([n.complaint_id for n in rows if n.complaint_id]):
+        by_id.update({c.id: c for c in db.execute(
+            select(Complaint).where(Complaint.id.in_(part)).options(selectinload(Complaint.parts))).scalars()})
+    for part in _chunks([n.notification_no for n in rows if not n.complaint_id]):
+        by_no.update({c.notification_no: c for c in db.execute(
+            select(Complaint).where(Complaint.notification_no.in_(part)).options(selectinload(Complaint.parts))).scalars()})
+    made = updated = linked_same = 0
+    same: list[int] = []
+    skipped = {k: 0 for k in SKIP_REASONS}
     touched_published = False
-    for n in rows:
-        if n.complaint_id is None and (not n.part_number or not n.notification_date or n.notification_date < oldest
-                                       or jload(n.detail, {}).get("_dismissed")):
-            continue   # old (history only) or deleted on purpose
-        c = db.get(Complaint, n.complaint_id) if n.complaint_id else None
-        if c is not None and c.tafe_synced_at and n.updated_at and n.updated_at < c.tafe_synced_at:   # "<": times are whole seconds
+    for k, n in enumerate(rows):
+        c = by_id.get(n.complaint_id) if n.complaint_id else by_no.get(n.notification_no)
+        if c is None:
+            reason = skip_reason(n, oldest)
+            if reason:
+                skipped[reason] += 1
+                continue
+        if c is not None and unchanged(c, n):
+            same.append(c.id)   # nothing new from TAFE: not written again
             continue
-        c, created, changed = apply_notification(db, n)
+        try:
+            with db.begin_nested():          # one notification that cannot be saved does not stop the others
+                c, created, changed = apply_notification(db, n, c)
+        except Exception as e:  # noqa: BLE001 - recorded as a skip with its reason, never lost silently
+            skipped["failed"] += 1
+            log.exception("complaint for notification %s could not be saved", n.notification_no)
+            note(f"complaint for notification {n.notification_no} could not be saved: {type(e).__name__}: {str(e)[:150]}")
+            continue
         if created:
             made += 1
         elif changed:
             updated += 1
             touched_published |= c.status_code == PUBLISHED
-        db.commit()
+        else:
+            linked_same += 1      # an existing complaint with nothing new (only linked to its notification)
+        if k % 25 == 24:
+            db.commit()
+    if same:   # only the "last read from TAFE" time; the complaint's own "updated" time stays as it is
+        now = utcnow()
+        for part in _chunks(same):
+            db.execute(update(Complaint).where(Complaint.id.in_(part))
+                       .values(tafe_synced_at=now, updated_at=Complaint.updated_at)
+                       .execution_options(synchronize_session=False))
+    db.commit()
+    unchanged_n = len(same) + linked_same
+    history = skipped[HISTORY]
+    other = sum(skipped.values()) - history
     stats["complaints_created"] = stats.get("complaints_created", 0) + made
     stats["complaints_updated"] = stats.get("complaints_updated", 0) + updated
-    note(f"complaints: {made} created, {updated} updated")
+    stats["complaints_unchanged"] = stats.get("complaints_unchanged", 0) + unchanged_n
+    stats["history_only"] = stats.get("history_only", 0) + history
+    stats["skipped_other"] = stats.get("skipped_other", 0) + other
+    stats["complaint_days"] = days
+    message = skipped_message(skipped, days)
+    note(f"complaints: {len(rows)} notification(s) considered: {made} created, {updated} updated, "
+         f"{unchanged_n} unchanged, {history} retained as history, {other} skipped for other reasons")
+    if message:
+        note(message)
+    if made + updated + unchanged_n + history + other != len(rows):   # never expected; reported, never hidden
+        log.error("sync %s: complaint outcomes (%s) do not add up to %s notifications", run.run_key,
+                  (made, updated, unchanged_n, history, other), len(rows))
+    return {"considered": len(rows), "created": made, "updated": updated, "unchanged": unchanged_n,
+            "history": history, "skipped_other": other, "skipped": {k: v for k, v in skipped.items() if v},
+            "window_days": days, "message": message}
 
 
-def _unit_ai(db, stats, note, deadline) -> bool:
-    """True when every complaint that waits for AI was processed (False: out of time, continue later)."""
+def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
+    """True when every complaint of THIS run's notifications that waits for AI was processed (False: out of time,
+    continue later). Complaints of other dates are left alone."""
     from .translator import ai_status
     if not ai_status()["available"]:
         note("AI steps skipped: AI is not available (check ANTHROPIC_API_KEY / AI_TRANSLATION_ENABLED)")
         return True
-    rows = db.execute(select(Complaint).where(Complaint.source == TAFE)).scalars().all()
+    ids = [n.complaint_id for n in _scope_rows(db, run) if n.complaint_id]
+    rows = []
+    for part in _chunks(ids):
+        rows += db.execute(select(Complaint).where(Complaint.id.in_(part), Complaint.source == TAFE)
+                           .options(selectinload(Complaint.parts))).scalars().all()
+    progress = progress or (lambda text: None)
+
+    def translate_pass() -> bool:
+        """Hindi and Tamil for this run's complaints whose English is new or changed (mode permitting). A
+        complaint whose translations are current costs nothing; a failure is recorded and never stops the run."""
+        from .auto_translate import auto_translate, needs_translation
+        from .translation_settings import auto_generate
+        if not auto_generate(db):
+            return True
+        todo = [c for c in rows if any(needs_translation(c, p, lg) for p in c.parts for lg in ("hi", "ta"))]
+        for k, c in enumerate(todo):
+            if deadline is not None and deadline - time.monotonic() < 60:
+                db.commit()
+                return False
+            progress(f"AI: Hindi and Tamil {k + 1} of {len(todo)}")
+            for w in auto_translate(db, c, None, None):
+                note(f"{c.complaint_code}: {w}")
+            db.commit()
+        if todo:
+            stats["translated"] = stats.get("translated", 0) + len(todo)
+            note(f"AI: Hindi and Tamil written for {len(todo)} complaint(s)")
+        return True
+
+    if not get_settings().tafe_auto_ai:        # only the translations
+        return translate_pass()
     if get_settings().ai_estimate_description:
         from .description_estimate import estimate_for_complaint, needs_estimate
         made = 0
@@ -415,6 +717,7 @@ def _unit_ai(db, stats, note, deadline) -> bool:
                 continue
             if deadline is not None and deadline - time.monotonic() < 90:
                 return False
+            progress(f"AI: probable description for {c.complaint_code}")
             warnings = estimate_for_complaint(db, c)
             db.commit()
             made += 1
@@ -446,24 +749,11 @@ def _unit_ai(db, stats, note, deadline) -> bool:
         if redone:
             note(f"AI: {redone} probable description(s) rewritten with a fuller explanation")
     db.commit()
-    # Automatic Hindi / Tamil drafts left unapproved by older rules (too long): write them again, once
-    from .auto_translate import auto_translate
-    for c in rows:
-        v = jload(c.tafe_values, {})
-        if v.get("_tr_retry_v", 0) >= 1 or not c.parts:
-            continue
-        if deadline is not None and deadline - time.monotonic() < 90:
-            db.commit()
-            return False
-        for w in auto_translate(db, c, retry_drafts=True):
-            note(f"{c.complaint_code}: {w}")
-        v["_tr_retry_v"] = 1
-        c.tafe_values = jdump(v)
-        db.commit()
     waiting = [c for c in rows if needs_ai(c)]
-    for c in waiting:
+    for k, c in enumerate(waiting):
         if deadline is not None and deadline - time.monotonic() < 60:
             return False
+        progress(f"AI: tidying and translating {k + 1} of {len(waiting)}")
         warnings = ai_process(db, c)
         db.commit()
         stats["ai_done"] = stats.get("ai_done", 0) + 1
@@ -471,16 +761,30 @@ def _unit_ai(db, stats, note, deadline) -> bool:
             note(f"{c.complaint_code}: {w}")
     if waiting:
         note(f"AI: {len(waiting)} complaint(s) tidied and translated")
+    if not translate_pass():
+        return False
     return True
 
 
 def run_json(run: SyncRun) -> dict:
     prog = jload(run.progress, {})
     units = prog.get("units", [])
+    done, failed, results = set(prog.get("done", [])), prog.get("failed", {}), prog.get("results", {})
+    steps = []
+    for i, u in enumerate(units):
+        state = "failed" if str(i) in failed else "done" if i in done else "waiting"
+        steps.append({"label": unit_label(u), "kind": u["kind"], "level": u.get("level"), "plant": u.get("plant"),
+                      "state": state, **{k: v for k, v in results.get(str(i), {}).items()}})
+    status = run.status
+    if status == "running" and run.heartbeat_at <= utcnow() - timedelta(minutes=STALE_MINUTES):
+        # it stopped without finishing (server stopped, PC switched off): shown as such, and it can be continued
+        # (Continue reads only the searches it had not finished; what it had read is kept)
+        status = "interrupted"
     return {
-        "id": run.id, "run_key": run.run_key, "trigger": run.trigger, "status": run.status, "tries": run.tries,
+        "id": run.id, "run_key": run.run_key, "trigger": run.trigger, "status": status, "tries": run.tries,
         "date_from": run.date_from.isoformat(), "date_to": run.date_to.isoformat(), "plants": run.plants.split(","),
-        "units_total": len(units), "units_done": len(prog.get("done", [])),
+        "units_total": len(units), "units_done": len(done),
+        "current": prog.get("current"), "steps": steps,
         "problems": [{"unit": unit_label(units[int(k)]) if int(k) < len(units) else k, "message": v}
                      for k, v in prog.get("failed", {}).items()],
         "stats": jload(run.stats, {}), "error": run.error,

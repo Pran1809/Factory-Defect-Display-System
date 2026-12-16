@@ -17,6 +17,7 @@ import UserDashboard from './pages/UserDashboard'
 import SyncPage from './pages/SyncPage'
 import AnalyticsPage from './pages/AnalyticsPage'
 import ProcessDocsPage from './pages/ProcessDocsPage'
+import SettingsPage from './pages/SettingsPage'
 import { ToastProvider } from './components/Toast'
 
 ReactDOM.createRoot(document.getElementById('root')).render(
@@ -41,6 +42,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                   <Route path="sync" element={<RequireAdmin><SyncPage /></RequireAdmin>} />
                   <Route path="analytics" element={<RequireAdmin><AnalyticsPage /></RequireAdmin>} />
                   <Route path="process-docs" element={<RequireAdmin><ProcessDocsPage /></RequireAdmin>} />
+                  <Route path="settings" element={<RequireAdmin><SettingsPage /></RequireAdmin>} />
                   <Route path="*" element={<Navigate to="/admin" replace />} />
                 </Routes>
               </ToastProvider>

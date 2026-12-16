@@ -211,6 +211,7 @@ class Table:
     headers: list[str]
     rows: list[TableRow]
     total: int | None       # "1 - 10 of 12" -> 12
+    total_shown: bool = True   # False: the page showed no "... of N" count (then total = rows on this page)
 
 
 def parse_table(html: str, id_suffix: str = ":asyncTable") -> Table | None:
@@ -231,6 +232,7 @@ def parse_table(html: str, id_suffix: str = ":asyncTable") -> Table | None:
         head_cells = first.find_all("th") if first else []
     headers = [header_key(clean(th.get_text(" "))) for th in head_cells]
     rows = []
+    aligned = False
     for tr in table.find_all("tr", id=True):
         rid = tr["id"]
         if ":__row" not in rid or "__template" in rid:
@@ -238,6 +240,14 @@ def parse_table(html: str, id_suffix: str = ":asyncTable") -> Table | None:
         if not rid.startswith(table["id"] + ":"):
             continue   # rows of a table nested inside this one
         tds = tr.find_all("td", recursive=False) or tr.find_all("td")
+        if not aligned:
+            aligned = True
+            named = [h for h in headers if h]
+            if len(tds) < len(headers) and len(named) == len(tds):
+                # TAFE's response-time table has an empty spacer header the rows have no cell for (13 headers,
+                # 12 cells). Pairing by position would shift every value one column left (the date would be read
+                # as the notification number), so the empty headers are dropped when that makes the counts agree.
+                headers = named
         cells = {}
         for i, td in enumerate(tds):
             key = headers[i] if i < len(headers) else f"col{i}"
@@ -245,12 +255,13 @@ def parse_table(html: str, id_suffix: str = ":asyncTable") -> Table | None:
         rows.append(TableRow(id=rid, cells=cells, html=str(tr)))
     total = None
     container = table.find_parent() or table
-    m = re.search(r"(\d+)\s*-\s*(\d+)\s*of\s*(\d+)", clean(container.get_text(" ")))
+    # "1 - 10 of 12", and for a single row "1 of 1" (seen live on 15/12/2026)
+    m = re.search(r"(\d+)\s*(?:-\s*(\d+)\s*)?of\s*(\d+)", clean(container.get_text(" ")))
     if m:
         total = int(m.group(3))
     elif rows:
         total = len(rows)
-    return Table(headers=headers, rows=rows, total=total if total is not None else 0)
+    return Table(headers=headers, rows=rows, total=total if total is not None else 0, total_shown=bool(m))
 
 
 KEYID = re.compile(r"'keyid'\s*:\s*'([^']*)'\s*,\s*'notificationNo'\s*:\s*'([^']*)'")

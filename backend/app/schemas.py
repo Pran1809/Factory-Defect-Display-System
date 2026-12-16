@@ -138,3 +138,18 @@ class DirectUploadIn(BaseModel):
 class DirectUploadDoneIn(BaseModel):
     """The ticket returned with the upload link, sent back once the browser finished uploading."""
     ticket: str = Field(min_length=10, max_length=4000)
+
+
+class GenerateIn(BaseModel):
+    """Generate one or both languages. confirm_replace: also replace a translation a person wrote or edited."""
+    langs: list[Literal["hi", "ta"]] = Field(default_factory=lambda: ["hi", "ta"], min_length=1, max_length=2)
+    confirm_replace: bool = False
+
+
+class ApproveBothIn(BaseModel):
+    hindi_text: str | None = Field(None, max_length=40000)
+    tamil_text: str | None = Field(None, max_length=40000)
+
+
+class TranslationModeIn(BaseModel):
+    mode: Literal["auto_manual", "auto_approve", "manual"]

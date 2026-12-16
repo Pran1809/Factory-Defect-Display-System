@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, fmtDateTime } from '../api'
 import AdminShell from '../components/AdminShell'
+import Modal from '../components/Modal'
 import { useToast } from '../components/Toast'
 
-const STATUS = { done: ['Finished', 'pass'], partial: ['Not finished', 'amber'], running: ['Running', 'amber'], failed: ['Failed', 'reject'] }
+const STATUS = {
+  done: ['Finished', 'pass'], partial: ['Not finished', 'amber'], running: ['Running', 'amber'], failed: ['Failed', 'reject'],
+  incomplete: ['Some searches failed', 'reject'], interrupted: ['Interrupted', 'reject'],
+}
+const RETRYABLE = ['partial', 'failed', 'incomplete', 'interrupted']
+const POLL_MS = 2000
 const CALL_TIMEOUT = 6 * 60 * 1000   // one call can work up to ~5 minutes on Vercel
 const fmtDay = (iso) => (iso ? new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
 
@@ -19,6 +25,10 @@ export default function SyncPage() {
   const [days, setDays] = useState('')
   const [range, setRange] = useState({ from: '', to: '' })
   const [open, setOpen] = useState(null)
+  const [opening, setOpening] = useState(null)   // id of the run whose log is being loaded
+  const logRef = useRef(null)
+  const [ask, setAsk] = useState(null)        // the sync waiting for confirmation (dates come from the server)
+  const [largeOk, setLargeOk] = useState(false)
   const stop = useRef(false)
 
   const load = useCallback(async () => {
@@ -28,6 +38,17 @@ export default function SyncPage() {
     } catch (e) { setError(e.message) }
   }, [])
   useEffect(() => { load(); return () => { stop.current = true } }, [load])
+
+  /** While a call is working on the server, show its progress (the server saves it every few seconds). */
+  const watch = () => {
+    const timer = setInterval(async () => {
+      try {
+        const s = await api('/api/admin/sync/status')
+        if (s.last_run && s.last_run.status === 'running') setCurrent(s.last_run)
+      } catch { /* the next tick tries again */ }
+    }, POLL_MS)
+    return () => clearInterval(timer)
+  }
 
   /** Keep asking the server to continue until the run is finished (each call works a few minutes). */
   const drive = async (first) => {
@@ -40,29 +61,53 @@ export default function SyncPage() {
     return run
   }
 
-  const start = async () => {
-    const json = mode === 'range' ? { date_from: range.from || null, date_to: range.to || null } : (days ? { days: Number(days) } : {})
-    setBusy(true); stop.current = false
+  const report = (run) => {
+    const s = run.stats || {}
+    const skips = complaintStep(run)?.message
+    if (run.status === 'done') toast(`Sync finished: ${s.complaints_created || 0} new complaint(s), ${s.complaints_updated || 0} updated.${skips ? ` ${skips}` : ''}`)
+    else if (run.status === 'incomplete') toast(`Sync finished, but some TAFE searches failed: ${run.error || 'see the log'}. Use Retry to read only those again.`, 'error')
+    else toast(run.error || 'The sync did not finish. See the log below.', 'error')
+  }
+
+  const request = () => (mode === 'range' ? { date_from: range.from || null, date_to: range.to || null } : (days ? { days: Number(days) } : {}))
+
+  /** Sync now only asks the server which dates it would read (a separate address that never starts a sync);
+   *  the dialog shows them. */
+  const prepare = async () => {
     try {
-      const run = await drive(await api('/api/admin/sync/start', { method: 'POST', json, timeout: CALL_TIMEOUT }))
-      const s = run.stats || {}
-      if (run.status === 'done') toast(`Sync finished: ${s.complaints_created || 0} new complaint(s), ${s.complaints_updated || 0} updated.`)
-      else toast(run.error || 'The sync did not finish. See the log below.', 'error')
-    } catch (e) { toast(e.message, 'error') } finally { setBusy(false); load() }
+      const json = request()
+      const plan = await api('/api/admin/sync/plan', { method: 'POST', json })
+      setLargeOk(false); setAsk({ json, plan })
+    } catch (e) { toast(e.message, 'error') }
+  }
+
+  /** Only the Start button of the confirmation dialog starts a sync. */
+  const start = async () => {
+    const { json, plan } = ask
+    setAsk(null)
+    setBusy(true); stop.current = false
+    const unwatch = watch()
+    try {
+      const body = { ...json, confirmed: true, confirm_large: plan.large && largeOk }
+      report(await drive(await api('/api/admin/sync/start', { method: 'POST', json: body, timeout: CALL_TIMEOUT })))
+    } catch (e) { toast(e.message, 'error') } finally { unwatch(); setBusy(false); load() }
   }
 
   const resume = async (run) => {
     setBusy(true); stop.current = false
+    const unwatch = watch()
     try {
-      const r = await drive(await api(`/api/admin/sync/runs/${run.id}/continue`, { method: 'POST', timeout: CALL_TIMEOUT }))
-      toast(r.status === 'done' ? 'Sync finished.' : (r.error || 'The sync did not finish.'), r.status === 'done' ? 'ok' : 'error')
-    } catch (e) { toast(e.message, 'error') } finally { setBusy(false); load() }
+      report(await drive(await api(`/api/admin/sync/runs/${run.id}/continue`, { method: 'POST', timeout: CALL_TIMEOUT })))
+    } catch (e) { toast(e.message, 'error') } finally { unwatch(); setBusy(false); load() }
   }
 
+  // The log opens right under its own row (it used to open below the whole history list, out of sight).
   const showLog = async (run) => {
     if (open?.id === run.id) { setOpen(null); return }
-    try { setOpen(await api(`/api/admin/sync/runs/${run.id}`)) } catch (e) { toast(e.message, 'error') }
+    setOpening(run.id)
+    try { setOpen(await api(`/api/admin/sync/runs/${run.id}`)) } catch (e) { toast(e.message, 'error') } finally { setOpening(null) }
   }
+  useEffect(() => { if (open) logRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) }, [open?.id])
 
   const live = current && (busy || current.status !== 'done') ? current : null
 
@@ -88,7 +133,7 @@ export default function SyncPage() {
             <dl className="kv">
               <div><dt>Runs</dt><dd>Every day at {status.times.join(' and ')} (India time)</dd></div>
               <div><dt>Started by</dt><dd>{status.where === 'vercel' ? (status.cron_secret_set ? 'Vercel Cron' : 'Vercel Cron — CRON_SECRET is missing, so scheduled runs are refused') : (status.scheduler_on ? 'this server, while it is running' : 'nothing (TAFE_SCHEDULER is off)')}</dd></div>
-              <div><dt>Looks back</dt><dd>{status.sync_days} days each time</dd></div>
+              <div><dt>Reads</dt><dd>Only <strong>yesterday</strong>'s notifications (India time){status.schedule_day ? `: a run today reads ${fmtDay(status.schedule_day)}` : ''}</dd></div>
               <div><dt>Plants</dt><dd>{status.plants.join(', ')} (company {status.company})</dd></div>
               <div><dt>New complaints</dt><dd>for notifications from the last {status.complaint_days} days</dd></div>
               <div><dt>AI after sync</dt><dd>{status.auto_ai ? (status.ai.available ? 'tidies the text, picks a category, drafts Hindi and Tamil' : `off: ${status.ai.message}`) : 'off (TAFE_AUTO_AI=false)'}</dd></div>
@@ -108,13 +153,31 @@ export default function SyncPage() {
                   <label className="field"><span>From</span><input type="date" value={range.from} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} /></label>
                   <label className="field"><span>To</span><input type="date" value={range.to} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} /></label>
                 </div>}
-            <button className="btn btn-primary btn-block" disabled={busy || !status.configured || status.busy} onClick={start}>
+            <button className="btn btn-primary btn-block" disabled={busy || !status.configured || status.busy || !!ask} onClick={prepare}>
               {busy ? 'Syncing… keep this page open' : 'Sync now'}
             </button>
-            <p className="muted small side-note">Use a longer range to start over after a gap. For years of history (for repeat warnings and probable defect descriptions), run <code>scripts\tafe_sync.py --from 01/01/2023</code> on the factory PC.</p>
+            <p className="muted small side-note">Use a longer range to start over after a gap. For years of history (for analytics and repeat alerts), run <code>scripts\tafe_sync.py --from 01/01/2023</code> on the factory PC.</p>
           </section>
         </div>
       )}
+
+      <Modal open={!!ask} onClose={() => setAsk(null)} title="Start a TAFE sync?" closeOnBackdrop={false}
+        footer={<>
+          <button className="btn" data-autofocus onClick={() => setAsk(null)}>Cancel</button>
+          <button className="btn btn-primary" disabled={ask?.plan.large && !largeOk} onClick={start}>Start sync</button>
+        </>}>
+        {ask && <>
+          <p>This reads TAFE Channel (read-only) for <strong>{ask.plan.days} day{ask.plan.days === 1 ? '' : 's'}</strong>:{' '}
+            <strong>{fmtDay(ask.plan.date_from)}{ask.plan.days > 1 ? ` – ${fmtDay(ask.plan.date_to)}` : ''}</strong>.</p>
+          <p className="muted">Plants {ask.plan.plants.join(', ')}: TIPS I, TIPS II and response times. New notifications become draft complaints; nothing is published.</p>
+          {ask.plan.large && (
+            <div className="callout callout-amber">
+              <p>This is longer than {ask.plan.large_days} days, so it can take a long time and many TAFE requests.</p>
+              <label><input type="checkbox" checked={largeOk} onChange={(e) => setLargeOk(e.target.checked)} /> Yes, read all {ask.plan.days} days</label>
+            </div>
+          )}
+        </>}
+      </Modal>
 
       {live && <RunCard run={live} live />}
 
@@ -129,44 +192,103 @@ export default function SyncPage() {
                   const [label, tone] = STATUS[r.status] || [r.status, 'neutral']
                   const s = r.stats || {}
                   return (
-                    <tr key={r.id}>
-                      <td>{fmtDateTime(r.started_at)}</td>
-                      <td>{r.trigger === 'schedule' ? 'Scheduled' : r.trigger === 'cli' ? 'PC script' : 'Sync now'}{r.tries > 1 ? ` (try ${r.tries})` : ''}</td>
-                      <td className="small">{fmtDay(r.date_from)} – {fmtDay(r.date_to)}</td>
-                      <td><span className={`pill pill-${tone}`}>{label}</span>{r.error && <div className="muted small">{r.error}</div>}</td>
-                      <td className="small">{s.listed || 0} listed · {s.new_notifications || 0} new · {s.complaints_created || 0} created · {s.complaints_updated || 0} updated</td>
+                    <Fragment key={r.id}>
+                    <tr>
+                      <td data-label="Started">{fmtDateTime(r.started_at)}</td>
+                      <td data-label="How">{r.trigger === 'schedule' ? 'Scheduled' : r.trigger === 'cli' ? 'PC script' : 'Sync now'}{r.tries > 1 ? ` (try ${r.tries})` : ''}</td>
+                      <td className="small" data-label="Dates">{fmtDay(r.date_from)} – {fmtDay(r.date_to)}</td>
+                      <td data-label="Result"><span className={`pill pill-${tone}`}>{label}</span>{r.error && <div className="muted small">{r.error}</div>}</td>
+                      <td className="small" data-label="Found">{s.listed || 0} listed · {s.new_notifications || 0} new · {s.complaints_created || 0} created · {s.complaints_updated || 0} updated{s.history_only ? ` · ${s.history_only} history only` : ''}{s.skipped_other ? ` · ${s.skipped_other} skipped` : ''}</td>
                       <td className="row-actions">
-                        <button className="btn btn-sm" onClick={() => showLog(r)}>{open?.id === r.id ? 'Hide log' : 'Log'}</button>
-                        {(r.status === 'partial' || r.status === 'failed') && <button className="btn btn-sm" disabled={busy} onClick={() => resume(r)}>{r.status === 'failed' ? 'Retry' : 'Continue'}</button>}
+                        <button className="btn btn-sm" aria-expanded={open?.id === r.id} aria-controls={`run-log-${r.id}`}
+                          disabled={opening === r.id} onClick={() => showLog(r)}>
+                          {opening === r.id ? 'Loading…' : open?.id === r.id ? 'Hide log' : 'Log'}
+                        </button>
+                        {RETRYABLE.includes(r.status) && <button className="btn btn-sm" disabled={busy} onClick={() => resume(r)}>{['partial', 'interrupted'].includes(r.status) ? 'Continue' : 'Retry'}</button>}
                       </td>
                     </tr>
+                    {open?.id === r.id && (
+                      <tr className="run-log-row" id={`run-log-${r.id}`} ref={logRef}>
+                        <td colSpan={6}><RunCard run={open} /></td>
+                      </tr>
+                    )}
+                    </Fragment>
                   )
                 })}
               </tbody>
             </table>
           </div>
         )}
-        {open && <RunCard run={open} />}
       </section>
       <p className="muted small">New complaints appear as drafts in <Link to="/admin">Complaints</Link> (filter "From TAFE Channel"). Add photos, check the text and publish.</p>
     </AdminShell>
   )
 }
 
+const seconds = (a, b) => (a && b ? Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000)) : null)
+const STEP = { done: ['Done', 'pass'], failed: ['Failed', 'reject'], waiting: ['Waiting', 'neutral'] }
+
+/** The complaint step of a run (its outcome counts), if it has run. */
+const complaintStep = (run) => (run.steps || []).find((x) => x.kind === 'complaints' && x.considered != null)
+
+/** What happened to every notification of the run: created / updated / unchanged / history / skipped (why). */
+function ComplaintOutcome({ step }) {
+  if (!step) return null
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead><tr><th>Notifications considered</th><th>Created</th><th>Updated</th><th>Unchanged</th><th>Retained as history</th><th>Skipped (other)</th></tr></thead>
+        <tbody>
+          <tr>
+            <td data-label="Considered">{step.considered}</td><td data-label="Created">{step.created}</td><td data-label="Updated">{step.updated}</td><td data-label="Unchanged">{step.unchanged}</td>
+            <td data-label="History">{step.history}</td><td data-label="Skipped">{step.skipped_other}</td>
+          </tr>
+        </tbody>
+      </table>
+      {step.message && <p className="muted small">{step.message} New complaints are made only for notifications from the last {step.window_days} days.</p>}
+    </div>
+  )
+}
+
 function RunCard({ run, live }) {
   const s = run.stats || {}
   const pct = run.units_total ? Math.round((100 * run.units_done) / run.units_total) : 0
+  const took = seconds(run.started_at, run.finished_at || run.heartbeat_at)
+  const searches = (run.steps || []).filter((x) => x.kind === 'tips' || x.kind === 'resp')
   return (
     <section className="panel run-card" aria-live={live ? 'polite' : undefined}>
       <div className="panel-title-row">
-        <h2>{live ? 'Sync in progress' : 'Sync log'}</h2>
-        <span className="muted small">{run.units_done} of {run.units_total} steps</span>
+        <h2>{live && run.status !== 'done' ? 'Sync in progress' : 'Sync log'}</h2>
+        <span className="muted small">{run.units_done} of {run.units_total} steps{took != null ? ` · ${took} s` : ''}</span>
       </div>
       <div className="progress"><span style={{ width: `${pct}%` }} /></div>
+      {run.current && run.status !== 'done' && <p className="small"><strong>Now:</strong> {run.current}</p>}
+      {searches.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>TAFE search</th><th>Found</th><th>New</th><th>Details read</th><th>Result</th></tr></thead>
+            <tbody>
+              {searches.map((x, i) => {
+                const [label, tone] = STEP[x.state] || [x.state, 'neutral']
+                return (
+                  <tr key={i}>
+                    <td className="small" data-label="Search">{x.label}</td>
+                    <td data-label="Found">{x.found ?? '–'}</td>
+                    <td data-label="New">{x.kind === 'tips' ? (x.new ?? '–') : '–'}</td>
+                    <td data-label="Details read">{x.kind === 'tips' && x.details_needed != null ? `${x.details_read} of ${x.details_needed}${x.details_failed ? ` (${x.details_failed} failed)` : ''}` : '–'}</td>
+                    <td data-label="Result"><span className={`pill pill-${tone}`}>{label}</span>{x.error && <div className="muted small">{x.error}</div>}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
       <p className="small">
         {s.listed || 0} notifications listed, {s.details_read || 0} opened, {s.complaints_created || 0} complaints created,
-        {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.requests || 0} requests to TAFE.
+        {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.translated || 0} translated, {s.requests || 0} requests to TAFE.
       </p>
+      <ComplaintOutcome step={complaintStep(run)} />
       {run.problems?.length > 0 && <ul className="checklist">{run.problems.map((p, i) => <li key={i}><strong>{p.unit}:</strong> {p.message}</li>)}</ul>}
       <pre className="log">{(run.log || []).join('\n')}</pre>
     </section>

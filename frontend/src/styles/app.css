@@ -408,6 +408,8 @@
 .log { background: var(--graphite); color: #D7DBE0; font-size: 12px; line-height: 1.5; padding: 12px; border-radius: var(--r-sm);
   max-height: 320px; overflow: auto; white-space: pre-wrap; margin: 10px 0 0; }
 .run-card { margin-bottom: 16px; }
+.run-log-row > td { padding: 0 0 12px !important; background: transparent; }
+.run-log-row .run-card { margin: 4px 0 0; box-shadow: none; }
 .tafe-panel .pill-row { margin: 4px 0 12px; }
 .kv-table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); margin: 8px 0; }
 .kv-table th, .kv-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
@@ -449,3 +451,11 @@
 .doc-rows ol { padding-left: 20px; display: grid; gap: 4px; }
 @media (max-width: 640px) { .hbar { grid-template-columns: 100px 1fr 32px 44px; } .kv > div { grid-template-columns: 1fr; } }
 .dash-head + .sync-grid, .dash-head + .panel, .dash-head + .callout { margin-top: 16px; }
+
+/* Translation toolbar (both languages of one part) and history */
+.tr-toolbar { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--paper); }
+.tr-english p { margin: 4px 0 0; white-space: pre-wrap; }
+.tr-history { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.tr-history li p { margin: 4px 0 0; white-space: pre-wrap; }
+.settings-modes { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.settings-modes label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--paper); cursor: pointer; }

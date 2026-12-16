@@ -235,6 +235,8 @@ class DefectivePart(TimestampMixin, Base):
     defect_category: Mapped[str | None] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(LongText, nullable=False)
     quantity_rejected: Mapped[int | None] = mapped_column(Integer)
+    # JSON {"hi"|"ta": {"code", "message", "hash", "attempts", "at"}}: the last failed AI translation per language
+    translation_errors: Mapped[str | None] = mapped_column(Text)
 
     complaint: Mapped[Complaint] = relationship(back_populates="parts")
     translations: Mapped[list["TamilTranslation"]] = relationship(
@@ -281,6 +283,18 @@ class MediaAttachment(TimestampMixin, Base):
     storage_backend: Mapped[str] = mapped_column(String(16), default="local", server_default="local", nullable=False)
 
     complaint: Mapped[Complaint] = relationship(back_populates="media")
+
+
+class AppSetting(Base):
+    """Settings an administrator changes in the app (key/value), e.g. translation_mode."""
+    __tablename__ = "app_settings"
+    __table_args__ = (MYSQL_ARGS,)
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text)
+    updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("administrators.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow,
+                                                 server_default=func.now(), nullable=False)
 
 
 class PublicationEvent(Base):
@@ -410,7 +424,8 @@ class ProcessDocument(Base):
 
 
 class RootCauseDraft(Base):
-    """Not used any more: the AI root-cause suggestion was removed. The table stays so old drafts are kept."""
+    """RETIRED: the AI root-cause suggestion was removed from the app. The table and its rows are kept untouched
+    (no destructive migration); nothing reads or writes it any more."""
     __tablename__ = "root_cause_drafts"
     __table_args__ = (Index("ix_rca_part", "part_id", "id"), MYSQL_ARGS)
 

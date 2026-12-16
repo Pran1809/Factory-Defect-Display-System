@@ -13,6 +13,7 @@ export default function AdminShell({ children, actions }) {
           <NavLink to="/admin/sync">TAFE sync</NavLink>
           <NavLink to="/admin/analytics">Analytics</NavLink>
           <NavLink to="/admin/process-docs">Process documents</NavLink>
+          <NavLink to="/admin/settings">Settings</NavLink>
           <a href="/display" target="_blank" rel="noreferrer">Live display</a>
         </nav>
         <span className="spacer" />

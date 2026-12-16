@@ -50,7 +50,7 @@ export default function ProcessDocsPage() {
     <AdminShell>
       <div className="dash-head">
         <h1>Process documents</h1>
-        <p className="muted">PFDs and Control Plans. When TAFE gives no defect text, the AI uses the process steps of the part from these files to write the probable defect.</p>
+        <p className="muted">PFDs and Control Plans. When TAFE gives no defect text, the AI description estimate reads the part's process steps and specifications from these files.</p>
       </div>
       <section className="panel">
         <h2>Add a PFD or Control Plan</h2>

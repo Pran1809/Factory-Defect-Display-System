@@ -41,6 +41,8 @@ class TafeClient:
         self.timeout = float(s.tafe_timeout_seconds)
         self.requests = 0
         self.logged_in = False
+        self.last_url = ""   # the address of the last reply (after redirects)
+        self.tips_page = None   # the TIPS list (reader.TipsList) opened last: opening another one closes it
         self.http = httpx.Client(base_url=self.base, follow_redirects=True, timeout=self.timeout,
                                  headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RejectionHub/1.0",
                                           "Accept-Language": "en-IN,en;q=0.9"})
@@ -74,6 +76,7 @@ class TafeClient:
                     continue
                 if r.status_code >= 400:
                     raise TafePageError(f"TAFE answered with an error ({r.status_code}).")
+                self.last_url = str(r.url)
                 return r
             except httpx.TimeoutException:
                 last = TafePageError(f"TAFE did not answer within {int(timeout)} seconds.")

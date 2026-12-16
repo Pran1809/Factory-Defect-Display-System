@@ -3,8 +3,8 @@ import pytest
 
 from .conftest import H
 
-TA = "குழாய் இணைப்பில் கசிவு உள்ளது. அளவு 110 மிமீ இருக்க வேண்டும், சரிபார்க்கவும்."
-HI = "पाइप जोड़ पर रिसाव है। लंबाई 110 मिमी होनी चाहिए, कृपया जाँच करें।"
+TA = "குழாய் இணைப்பில் கசிவு உள்ளது. அளவு 110 mm இருக்க வேண்டும், சரிபார்க்கவும்."
+HI = "पाइप जोड़ पर रिसाव है। लंबाई 110 mm होनी चाहिए, कृपया जाँच करें।"
 
 
 @pytest.fixture
@@ -16,8 +16,25 @@ def auto(fake_anthropic, monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "auto_translate", True)
     monkeypatch.setattr(s, "auto_approve_translations", True)
+    set_mode("auto_approve")          # these tests are about mode B (automatic approval); the default is A
     yield fake
+    set_mode(None)
     fake.by_language = None
+
+
+def set_mode(mode):
+    """Set (or with None: clear back to the default) the admin translation mode straight in the test database."""
+    from app.db import SessionLocal
+    from app.models import AppSetting
+    from app.services.translation_settings import set_mode as put
+    with SessionLocal() as db:
+        if mode is None:
+            row = db.get(AppSetting, "translation_mode")
+            if row:
+                db.delete(row)
+        else:
+            put(db, mode, None)
+        db.commit()
 
 
 def new_complaint(admin, desc):
@@ -71,7 +88,7 @@ def test_switch_off_keeps_the_manual_flow(admin, fake_anthropic):
 
 
 LONG_TA = ("Doddaballapur Plant - 1030: ASSY PIPE PUMP SUCTION குழாய் இணைப்பில் கசிவு உள்ளது; இதனால் குழாயை "
-           "சரியாகப் பொருத்தவோ sealing செய்யவோ முடியவில்லை. அளவு 110 மிமீ இருக்க வேண்டும், உடனே சரிபார்க்கவும். "
+           "சரியாகப் பொருத்தவோ sealing செய்யவோ முடியவில்லை. அளவு 110 mm இருக்க வேண்டும், உடனே சரிபார்க்கவும். "
            "Line-ல் pipe-ஐ சரியாகப் பொருத்த முடியாது.")
 
 

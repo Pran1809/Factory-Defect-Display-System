@@ -255,9 +255,24 @@ Write-Log ("Node.js: " + $(if ($node) { $node } else { 'not installed' }) + ", n
 $builtMarker = Join-Path $Frontend '.built-on-this-pc'
 $nodeOk = $false
 if ($node -match '^v(\d+)') { $nodeOk = [int]$Matches[1] -ge 18 }
+# The build is out of date when a frontend source file is newer than the built index.html (for example after a
+# git pull or a fix to a page). Without this check the PC kept serving an old build after the first one.
+$distIndex = Join-Path $Dist 'index.html'
+$staleBuild = -not (Test-Path $distIndex)
+if (-not $staleBuild) {
+    $builtAt = (Get-Item $distIndex).LastWriteTime
+    $sources = @(Get-ChildItem -Path (Join-Path $Frontend 'src'), (Join-Path $Frontend 'public') -Recurse -File -ErrorAction SilentlyContinue) +
+               @(Get-Item -Path (Join-Path $Frontend 'index.html'), (Join-Path $Frontend 'package.json'), (Join-Path $Frontend 'vite.config.js') -ErrorAction SilentlyContinue)
+    $newer = @($sources | Where-Object { $_.LastWriteTime -gt $builtAt })
+    if ($newer.Count -gt 0) {
+        $staleBuild = $true
+        Write-Log ("frontend\dist is older than " + $newer.Count + " frontend source file(s), for example " + $newer[0].Name + ".") 'WARN'
+    }
+}
 if ($NoInstall) {
     Write-Log 'Frontend build skipped (-NoInstall); using the existing frontend\dist.'
-} elseif ($nodeOk -and $npm -and -not (Test-Path $builtMarker)) {
+    if ($staleBuild) { Write-Log 'The admin pages may show OLD behaviour. Run RUN-APPLICATION.bat without -NoInstall to rebuild.' 'WARN' }
+} elseif ($nodeOk -and $npm -and ((-not (Test-Path $builtMarker)) -or $staleBuild)) {
     Write-Log 'Building the React frontend with Vite on this PC ...'
     $backup = Join-Path $Frontend "dist-before-build-$Stamp"
     if (Test-Path $Dist) { Copy-Item $Dist $backup -Recurse }

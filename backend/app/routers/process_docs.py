@@ -1,4 +1,4 @@
-"""Phase 3: process documents (PFD / Control Plan)."""
+"""Process documents (PFD / Control Plan). The AI description estimate reads them."""
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile

@@ -68,10 +68,11 @@ def upload_limits(admin=Depends(require_admin)):
 
 
 @router.get("/ai-status")
-def ai_translation_status(admin=Depends(require_admin)):
-    """Whether the Generate buttons can be used. Never returns the API key."""
-    s = get_settings()
-    return {**ai_status(), "auto_translate": s.auto_translate, "auto_approve": s.auto_approve_translations}
+def ai_translation_status(db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """Whether the Generate buttons can be used, and the translation mode. Never returns the API key."""
+    from ..services import translation_settings as modes
+    m = modes.describe(db)
+    return {**ai_status(), "auto_translate": m["auto_generate"], "auto_approve": m["auto_approve"], "mode": m["mode"]}
 
 
 SORTS = {"updated": Complaint.updated_at.desc(), "created": Complaint.created_at.desc(),

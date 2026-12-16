@@ -9,7 +9,7 @@ still works: the TV display, the public dashboard, Hindi and Tamil, and photos m
 | `/admin` → **Complaints** | Every complaint. New ones from TAFE arrive as **drafts**, marked *Waiting for photos*. Filters: *From TAFE Channel*, *Waiting for photos*, *TAFE changed an edited field* |
 | `/admin` → **TAFE sync** | The schedule, **Sync now**, re-sync of any date range, and the log of every sync |
 | `/admin` → **Analytics** | Import the Customer Complaint Register (Excel). Complaints per month, Pareto by defect category, repeat alerts, top parts, by plant |
-| `/admin` → **Process documents** | Upload PFDs and Control Plans (Excel). The AI reads their process steps when TAFE gives no defect text |
+| `/admin` → **Process documents** | Upload PFDs and Control Plans (Excel). The AI description estimate reads them |
 | `/display`, `/user` | The TV display and the public dashboard, as in PPP (they now also show the TAFE notification number and type) |
 
 ---
@@ -51,7 +51,7 @@ backend\.venv\Scripts\python.exe scripts\tafe_sync.py --from 01/01/2023
 ```
 
 Only notifications from the last `TAFE_COMPLAINT_DAYS` days become new complaints. Older ones are stored as
-**history**, used for repeat warnings and probable defect descriptions.
+**history**: they feed analytics, repeat alerts and the AI description estimate.
 
 ## 2. Editing and field locks
 
@@ -84,7 +84,17 @@ be published at once.
 - **Repeat warning:** each complaint shows how many earlier complaints its part had in 6 and 12 months, counted
   over the register plus TAFE. The editor shows it as a red pill, and the TV shows "Repeat: N earlier in 6 months".
 
-## 3. Settings (backend\.env on the PC, Environment Variables on Vercel)
+## 3. Hindi and Tamil (automatic)
+
+Every new complaint, typed in the editor or imported by the TAFE sync, gets Hindi and Tamil from Claude straight
+away. Each translation is checked (every number, part number, notification number, code, unit and tolerance of the
+English must still be there) and approved automatically when it passes; otherwise it waits as **Needs Review**.
+A failed AI call never stops the complaint or the sync: the part shows **Failed** with **Retry**, and
+**Settings → Retry failed translations** retries all of them. Administrators can edit either language at any time;
+an edited translation is never replaced automatically. The mode is chosen under **Settings** (default: automatic
+generation and automatic approval after validation). The AI root-cause suggestion was removed.
+
+## 4. Settings (backend\.env on the PC, Environment Variables on Vercel)
 
 Everything from PPP stays the same. New:
 

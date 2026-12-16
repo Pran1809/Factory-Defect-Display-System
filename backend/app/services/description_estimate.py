@@ -16,8 +16,8 @@ from ..models import Complaint, HistoryComplaint, TafeNotification
 from ..db import utcnow
 from .ai_assist import NUMBER, parse_json_reply, two_lines
 from .lifecycle import record_event
-from .process_docs import documents_for
 from .reference import CATEGORIES, notification_type_label
+from .process_docs import documents_for
 from .tafe_complaints import DESC_VERSION, PENDING_DESC, defect_text, jdump, jload, locked
 from .translator import TranslationError, ai_status, create_message, reply_text
 

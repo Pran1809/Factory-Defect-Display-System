@@ -58,6 +58,27 @@ def _hindi(t):
     }
 
 
+def _tr_status(c: Complaint, p: DefectivePart, lang: str) -> dict:
+    from .services.auto_translate import status
+    st = status(c, p, lang)
+    e = st["error"]
+    return {"status": st["status"], "problems": st["problems"], "protected": st["protected"],
+            "error": {"message": e["message"], "retryable": e.get("retryable", True), "at": e.get("at"),
+                      "attempts": e.get("attempts", 1)} if e else None}
+
+
+def _original_english(c: Complaint, p: DefectivePart, index: int) -> str | None:
+    """TAFE's own English, when the description shown was tidied by AI (first part of a TAFE complaint only)."""
+    if index != 1 or not c.tafe_values:
+        return None
+    import json
+    try:
+        original = (json.loads(c.tafe_values) or {}).get("part.description")
+    except ValueError:
+        return None
+    return original if original and original.strip() != (p.description or "").strip() else None
+
+
 def part_detail(c: Complaint, p: DefectivePart, index: int) -> dict:
     return {
         "id": p.id, "number": index, "part_number": p.part_number, "defect_category": p.defect_category,
@@ -65,6 +86,9 @@ def part_detail(c: Complaint, p: DefectivePart, index: int) -> dict:
         "media": [media_json(m) for m in c.media_for(p.id)],
         "translation": _tamil(current_for(p, "ta")), "translation_state": translation_state(c, p, "ta"),
         "hindi_translation": _hindi(current_for(p, "hi")), "hindi_translation_state": translation_state(c, p, "hi"),
+        # pending | generated | approved | failed | needs_review, with reasons (see services/auto_translate)
+        "hindi_status": _tr_status(c, p, "hi"), "tamil_status": _tr_status(c, p, "ta"),
+        "original_english": _original_english(c, p, index),
         "updated_at": iso(p.updated_at),
     }
 

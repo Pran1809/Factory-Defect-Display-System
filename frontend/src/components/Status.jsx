@@ -38,3 +38,17 @@ export function TranslationPill({ state, lang = 'ta' }) {
   }
   return <TamilPill state={state} />
 }
+
+// Per-part translation status (server: hindi_status / tamil_status)
+const TR_STATUS = {
+  pending: ['Pending', 'muted'],
+  generated: ['Generated', 'amber'],
+  approved: ['Approved', 'pass'],
+  failed: ['Failed', 'reject'],
+  needs_review: ['Needs Review', 'reject'],
+}
+
+export function TranslationStatusPill({ status, name }) {
+  const [label, tone] = TR_STATUS[status] || [status || 'Pending', 'neutral']
+  return <span className={`pill pill-${tone}`} title={name ? `${name}: ${label}` : undefined}>{label}</span>
+}

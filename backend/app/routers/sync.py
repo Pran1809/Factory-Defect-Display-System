@@ -12,7 +12,9 @@ from ..config import get_settings, on_vercel
 from ..db import get_db
 from ..models import SyncRun
 from ..security import require_admin
-from ..services.tafe_sync import SyncBusy, busy_run, execute, run_json, scheduled_tick, start_manual
+from ..services.tafe_sync import (
+    SyncBusy, busy_run, execute, reopen_failed, run_json, scheduled_tick, start_manual, yesterday_ist,
+)
 from ..services.translator import ai_status
 from .common import err
 
@@ -20,6 +22,7 @@ router = APIRouter(tags=["sync"])
 log = logging.getLogger("sync")
 
 PC_CHUNK_SECONDS = 120   # on the PC one request works this long; the page asks it to continue
+LARGE_SYNC_DAYS = 31     # a Sync now longer than this needs a second, explicit confirmation
 
 
 def _budget() -> float:
@@ -33,6 +36,7 @@ def sync_status(db: Session = Depends(get_db), admin=Depends(require_admin)):
     return {
         "configured": s.tafe_configured, "tafe_url": s.tafe_url, "plants": s.tafe_plant_list,
         "company": s.tafe_company, "sync_days": s.tafe_sync_days, "complaint_days": s.tafe_complaint_days,
+        "schedule_scope": "yesterday", "schedule_day": yesterday_ist().isoformat(),
         "times": [t.strip() for t in s.tafe_sync_times.split(",") if t.strip()],
         "where": "vercel" if on_vercel() else "pc", "scheduler_on": (s.tafe_scheduler and not on_vercel()),
         "cron_secret_set": bool(s.cron_secret), "auto_ai": s.tafe_auto_ai, "ai": ai_status(),
@@ -44,6 +48,8 @@ class SyncIn(BaseModel):
     days: int | None = Field(None, ge=1, le=1200)
     date_from: date | None = None
     date_to: date | None = None
+    confirmed: bool = False       # set only by the confirmation dialog of the Sync page (or a deliberate script)
+    confirm_large: bool = False   # also needed when the range is longer than LARGE_SYNC_DAYS
 
     @model_validator(mode="after")
     def check(self):
@@ -52,14 +58,39 @@ class SyncIn(BaseModel):
         return self
 
 
+def _plan(body: SyncIn) -> tuple[date, date, dict]:
+    """The dates a Sync now with these settings would read (nothing is started)."""
+    s = get_settings()
+    to = body.date_to or date.today()
+    frm = body.date_from or to - timedelta(days=(body.days or s.tafe_sync_days) - 1)
+    n_days = (to - frm).days + 1
+    return frm, to, {"date_from": frm.isoformat(), "date_to": to.isoformat(), "days": n_days,
+                     "plants": s.tafe_plant_list, "large": n_days > LARGE_SYNC_DAYS, "large_days": LARGE_SYNC_DAYS}
+
+
+@router.post("/api/admin/sync/plan")
+def sync_plan(body: SyncIn, admin=Depends(require_admin)):
+    """For the Sync page's confirmation dialog: the dates and plants a sync would read. Never starts anything."""
+    return _plan(body)[2]
+
+
 @router.post("/api/admin/sync/start")
 def sync_start(body: SyncIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
     s = get_settings()
     if not s.tafe_configured:
         err(409, "tafe_not_configured", "TAFE Channel is not set up. Add TAFE_USER and TAFE_PASS to the server "
             "settings (backend/.env on the PC, Environment Variables on Vercel).")
-    to = body.date_to or date.today()
-    frm = body.date_from or to - timedelta(days=(body.days or s.tafe_sync_days) - 1)
+    frm, to, plan = _plan(body)
+    n_days = plan["days"]
+    # A sync reads TAFE for minutes, so it never starts from a stray or repeated request: the Sync page sends
+    # confirmed=true only after the person pressed Start in its confirmation dialog.
+    if not body.confirmed:
+        err(428, "confirm_required", "Confirm the dates before the sync starts.", plan=plan)
+    if plan["large"] and not body.confirm_large:
+        err(428, "confirm_large_required",
+            f"This sync reads {n_days} days of TAFE data, which takes a long time. Confirm the long range first.",
+            plan=plan)
+    log.info("Sync now confirmed by admin %s: %s to %s (%d days)", admin.id, frm, to, n_days)
     try:
         run = start_manual(db, frm, to, admin.id)
     except SyncBusy as e:
@@ -75,14 +106,9 @@ def sync_continue(run_id: int, db: Session = Depends(get_db), admin=Depends(requ
         err(404, "not_found", "Sync run not found.")
     if run.status == "done":
         return run_json(run)
-    if run.status == "failed":
-        from ..services.tafe_complaints import jdump, jload
-        prog = jload(run.progress, {})
-        failed = prog.get("failed", {})
-        prog["done"] = [i for i in prog.get("done", []) if str(i) not in failed]   # failed searches run again
-        prog["failed"] = {}
-        run.progress, run.status, run.error = jdump(prog), "partial", None
-        run.tries += 1
+    if run.status in ("failed", "incomplete"):   # only the searches that failed are read again
+        # (an interrupted run - still "running" but silent for STALE_MINUTES - simply continues where it stopped)
+        reopen_failed(run)
         db.commit()
     try:
         run = execute(db, run.id, _budget())

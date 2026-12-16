@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import MediaManager from './MediaManager'
 import ExplanationPanel from './ExplanationPanel'
+import TranslationToolbar from './TranslationToolbar'
 
 /**
  * One defective part: its own details, its own CORRECT and INCORRECT photos and videos, and its own Hindi and Tamil
@@ -95,6 +96,7 @@ export default function PartCard({
           <div className="expl-grid">
             {isSaved && server ? (
               <>
+                <TranslationToolbar part={server} onDetail={onDetail} ensureSaved={ensureSaved} partDirty={dirty} />
                 <ExplanationPanel lang="hi" part={server} onDetail={onDetail} ensureSaved={ensureSaved} partDirty={dirty} />
                 <ExplanationPanel lang="ta" part={server} onDetail={onDetail} ensureSaved={ensureSaved} partDirty={dirty} />
               </>
