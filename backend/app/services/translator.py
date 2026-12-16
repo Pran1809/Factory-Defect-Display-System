@@ -17,7 +17,7 @@ SYSTEM_PROMPT_TA = """You are a manufacturing quality engineer. Translate an Eng
 
 Length and format (strict):
 - The text is shown on a factory TV in at most 2 lines. Write 1 or 2 short, complete sentences in ONE paragraph, about 160 characters in total. Never more than 2 sentences. Every sentence must be finished.
-- Keep the COMPLETE meaning with concise wording. State, in this order: what is wrong, how many parts, the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
+- Keep the COMPLETE meaning with concise wording. Translate ONLY the defect description (and customer requirements, if given). State, in this order: what is wrong and where on the part, how many parts (only if the description says so), the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
 - No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
 
 Rules:
@@ -25,6 +25,7 @@ Rules:
 - Keep these EXACTLY as written in English (same spelling, case, symbols, ranges, units): Product IDs, product and part names, part numbers, drawing numbers, machine numbers and specifications, batch numbers, technical terms and every measurement, for example 50.00 +/- 0.10 mm or 50.25-50.38 mm.
 - Never change, round, convert or swap any number, measurement or specification.
 - Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact or a customer requirement, translate it.
+- The complaint details (plant, customer, part name, part numbers, quantities) are background only. The TV already shows them, so do NOT copy them into your text. Use a number, name or part number only if it is written in the defect description itself.
 - Output only the Tamil text. No English and no notes.
 
 Example
@@ -37,7 +38,7 @@ SYSTEM_PROMPT_HI = """You are a manufacturing quality engineer. Translate an Eng
 
 Length and format (strict):
 - The text is shown on a factory TV in at most 2 lines. Write 1 or 2 short, complete sentences in ONE paragraph, about 160 characters in total. Never more than 2 sentences. Every sentence must be finished. End each sentence with the Hindi full stop (।) or a full stop (.).
-- Keep the COMPLETE meaning with concise wording. State, in this order: what is wrong, how many parts, the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
+- Keep the COMPLETE meaning with concise wording. Translate ONLY the defect description (and customer requirements, if given). State, in this order: what is wrong and where on the part, how many parts (only if the description says so), the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
 - No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
 
 Rules:
@@ -45,6 +46,7 @@ Rules:
 - Keep these EXACTLY as written in English (same spelling, case, symbols, ranges, units): Product IDs, product and part names, part numbers, drawing numbers, machine numbers and specifications, batch numbers, technical terms and every measurement, for example 50.00 +/- 0.10 mm or 50.25-50.38 mm.
 - Never change, round, convert or swap any number, measurement or specification.
 - Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact or a customer requirement, translate it.
+- The complaint details (plant, customer, part name, part numbers, quantities) are background only. The TV already shows them, so do NOT copy them into your text. Use a number, name or part number only if it is written in the defect description itself.
 - Output only the Hindi text. No English and no notes.
 
 Example
@@ -84,7 +86,8 @@ def build_user_message(c: Complaint, part: DefectivePart, language: str = "ta") 
         line("Batch number", c.batch_number), line("Quantity supplied", c.quantity_supplied),
         line("Quantity rejected", part.quantity_rejected), line("Defect category", part.defect_category),
     ]
-    parts = ["Complaint details (plant, product IDs and part numbers must stay in English):", *[r for r in rows if r]]
+    parts = ["Complaint details - background only, do NOT copy them into your text (the TV shows them already):",
+             *[r for r in rows if r]]
     parts += ["", "Defect description (English):", "<<<", (part.description or "").strip(), ">>>"]
     if (c.customer_requirements or "").strip():
         parts += ["", "Customer requirements (English):", "<<<", c.customer_requirements.strip(), ">>>"]
@@ -125,7 +128,7 @@ def check_output(text: str, c: Complaint, part: DefectivePart, lang: str = "ta")
     n = sentence_count(text)
     if n > MAX_SENTENCES or len(text) > MAX_CHARS:
         warnings.append(f"The {name} text has {n} sentences and {len(text)} characters. The TV shows 2 lines at a time, "
-                        "so aim for 1 to 2 sentences and about 160 characters. Longer text is shown in turns.")
+                        "so aim for 1 to 2 sentences and about 160 characters. Longer text is shown in smaller letters.")
     for label, value in (("Part Number", part.part_number), ("Part name", c.part_name), ("Product ID", c.part_number),
                          ("Plant", c.plant), ("Drawing number", c.drawing_number),
                          ("Machine number", c.machine_number), ("Batch number", c.batch_number)):
@@ -176,11 +179,42 @@ def _no_credit(reason: str) -> bool:
     return "credit balance" in r or "billing" in r or "purchase credits" in r or "insufficient" in r
 
 
+SHORTEN_PROMPT = """You shorten a {name} text for a factory TV that shows about 160 characters (2 lines).
+Rewrite it in at most 2 short, complete sentences and at most 150 characters, in simple {name}.
+Keep the meaning of the English defect, and keep EVERY number, measurement, unit and code of the English exactly.
+Drop everything else that is not needed: plant, customer, part name and part numbers (the TV shows them), and
+filler words. Output only the {name} text."""
+
+
+def is_length_warning(w: str) -> bool:
+    """The length note only says the TV will use smaller letters: it is not an error in the translation."""
+    return " characters. The TV shows" in w
+
+
+def _numbers_kept(english: str, text: str) -> bool:
+    from .auto_translate import missing_numbers
+    return not missing_numbers(english, text)
+
+
 def translate_part(c: Complaint, part: DefectivePart, language: str = "ta") -> TranslationResult:
-    """One Claude call per defective part. language: "ta" (Tamil) or "hi" (Hindi)."""
-    s = get_settings()
+    """One Claude call per defective part. language: "ta" (Tamil) or "hi" (Hindi). If the text is too long for the
+    TV, one more call shortens it (kept only if it is complete, shorter and still has every number)."""
     resp = create_message(PROMPTS[language], build_user_message(c, part, language))
-    return _finish_translation(resp, c, part, language)
+    result = _finish_translation(resp, c, part, language)
+    if not any(is_length_warning(w) for w in result.warnings):
+        return result
+    name = SCRIPTS[language][1]
+    english = f"{part.description}\n{c.customer_requirements or ''}".strip()
+    try:
+        resp2 = create_message(SHORTEN_PROMPT.format(name=name),
+                               f"English defect:\n<<<\n{english}\n>>>\n\n{name} text to shorten:\n<<<\n{result.text}\n>>>")
+        short = _finish_translation(resp2, c, part, language)
+    except TranslationError as e:
+        log.info("could not shorten %s for %s: %s", name, c.complaint_code, e.message)
+        return result
+    if len(short.text) < len(result.text) and _numbers_kept(english, short.text):
+        return short
+    return result
 
 
 def create_message(system: str, user: str, max_tokens: int | None = None, timeout: float | None = None):

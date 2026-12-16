@@ -117,7 +117,7 @@ export default function ExplanationPanel({ lang, part, onDetail, ensureSaved, pa
       <textarea ref={area} lang={c.lang} className={`${c.cls} tamil-area`} rows={7} value={text} aria-label={`${c.name} explanation text`}
         onChange={(e) => setText(e.target.value)} disabled={busy === 'generate'} />
       {text.trim().length > 200 && (
-        <p className="muted small">{text.trim().length} characters. The TV shows 2 lines at a time, so longer text is shown in turns. About 160 characters fit at once.</p>
+        <p className="muted small">{text.trim().length} characters. About 160 characters fit in 2 lines on the TV; longer text is still shown in full, in smaller letters.</p>
       )}
       <div className="expl-actions">
         {stored?.is_approved && !dirty && state === 'approved' && <span className="muted small">Approved {fmtDateTime(stored.approved_at)}</span>}

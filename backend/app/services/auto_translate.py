@@ -16,7 +16,7 @@ from ..config import get_settings
 from ..db import utcnow
 from ..models import Complaint, DefectivePart, HindiTranslation, TamilTranslation
 from .lifecycle import current_for, part_label, record_event, source_hash
-from .translator import TranslationError, ai_status, translate_part
+from .translator import TranslationError, ai_status, is_length_warning, translate_part
 
 log = logging.getLogger("auto_translate")
 NAMES = {"hi": "Hindi", "ta": "Tamil"}
@@ -30,21 +30,25 @@ def missing_numbers(english: str, translated: str) -> list[str]:
     return [n for n in dict.fromkeys(NUMBER.findall(english or "")) if n not in have]
 
 
-def needs_translation(c: Complaint, part: DefectivePart, lang: str) -> bool:
+def needs_translation(c: Complaint, part: DefectivePart, lang: str, retry_drafts: bool = False) -> bool:
     if not (part.description or "").strip() or part.description.startswith("[Waiting"):
         return False
     cur = current_for(part, lang)
-    return not (cur and cur.source_hash == source_hash(c, part))
+    if not (cur and cur.source_hash == source_hash(c, part)):
+        return True
+    # an automatic draft that was not approved (for example too long under the old rules): try again
+    return retry_drafts and cur.source == "ai" and not cur.is_approved and cur.created_by_id is None
 
 
-def auto_translate(db: Session, c: Complaint, parts=None, admin_id: int | None = None) -> list[str]:
+def auto_translate(db: Session, c: Complaint, parts=None, admin_id: int | None = None,
+                   retry_drafts: bool = False) -> list[str]:
     """Write (and if safe, approve) the missing / outdated Hindi and Tamil of the given parts. Never raises for
     AI problems: they come back as warnings, and the person can generate or type the text by hand."""
     s = get_settings()
     if not s.auto_translate or not ai_status()["available"]:
         return []
     jobs = [(p, lang) for p in (c.parts if parts is None else parts) for lang in ("hi", "ta")
-            if p.id and needs_translation(c, p, lang)]
+            if p.id and needs_translation(c, p, lang, retry_drafts)]
     if not jobs:
         return []
 
@@ -66,7 +70,8 @@ def auto_translate(db: Session, c: Complaint, parts=None, admin_id: int | None =
             warnings.append(f"{label}: {name} was not written automatically ({error.message}). Use Generate.")
             continue
         english = f"{part.description}\n{c.customer_requirements or ''}"
-        problems = list(result.warnings) + [
+        # a long text is still shown complete on the TV (smaller letters), so length alone does not block approval
+        problems = [w for w in result.warnings if not is_length_warning(w)] + [
             f"the number {n} is missing from the {name} text" for n in missing_numbers(english, result.text)]
         h = source_hash(c, part)
         approve = s.auto_approve_translations and not problems

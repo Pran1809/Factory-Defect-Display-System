@@ -446,6 +446,20 @@ def _unit_ai(db, stats, note, deadline) -> bool:
         if redone:
             note(f"AI: {redone} probable description(s) rewritten with a fuller explanation")
     db.commit()
+    # Automatic Hindi / Tamil drafts left unapproved by older rules (too long): write them again, once
+    from .auto_translate import auto_translate
+    for c in rows:
+        v = jload(c.tafe_values, {})
+        if v.get("_tr_retry_v", 0) >= 1 or not c.parts:
+            continue
+        if deadline is not None and deadline - time.monotonic() < 90:
+            db.commit()
+            return False
+        for w in auto_translate(db, c, retry_drafts=True):
+            note(f"{c.complaint_code}: {w}")
+        v["_tr_retry_v"] = 1
+        c.tafe_values = jdump(v)
+        db.commit()
     waiting = [c for c in rows if needs_ai(c)]
     for c in waiting:
         if deadline is not None and deadline - time.monotonic() < 60:

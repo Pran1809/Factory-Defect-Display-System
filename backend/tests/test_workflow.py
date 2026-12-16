@@ -224,7 +224,7 @@ def test_long_description_tamil_is_saved_complete_and_shown(admin, fake_anthropi
     fake.mode, fake.reply = "ok", LONG_TAMIL
     r = admin.post(f"/api/admin/parts/{pid}/translation/generate", headers=H)
     assert r.status_code == 200, r.text
-    assert len(r.json()["warnings"]) == 1 and "shown in turns" in r.json()["warnings"][0]  # long, but kept complete
+    assert len(r.json()["warnings"]) == 1 and "smaller letters" in r.json()["warnings"][0]  # long, but kept complete
     assert fake.requests[-1]["body"]["max_tokens"] >= 2000
     assert r.json()["parts"][0]["translation"]["tamil_text"] == LONG_TAMIL
     assert admin.post(f"/api/admin/parts/{pid}/translation/approve", json={}, headers=H).status_code == 200

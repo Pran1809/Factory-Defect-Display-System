@@ -68,3 +68,27 @@ def test_switch_off_keeps_the_manual_flow(admin, fake_anthropic):
     fake.requests.clear()
     d = new_complaint(admin, "Leak at the pipe joint.")
     assert d["parts"][0]["translation_state"] == "none" and not fake.requests
+
+
+LONG_TA = ("Doddaballapur Plant - 1030: ASSY PIPE PUMP SUCTION குழாய் இணைப்பில் கசிவு உள்ளது; இதனால் குழாயை "
+           "சரியாகப் பொருத்தவோ sealing செய்யவோ முடியவில்லை. அளவு 110 மிமீ இருக்க வேண்டும், உடனே சரிபார்க்கவும். "
+           "Line-ல் pipe-ஐ சரியாகப் பொருத்த முடியாது.")
+
+
+def test_too_long_text_is_shortened_and_approved(admin, auto):
+    auto.by_language = {"ta": LONG_TA, "hi": HI, "short_ta": TA}
+    d = new_complaint(admin, "Leak at the pipe joint. Length must be 110 mm.")
+    p = d["parts"][0]
+    assert p["translation"]["tamil_text"] == TA and p["translation_state"] == "approved"
+    # the request tells the AI not to copy the plant / part details into the text
+    req = [r for r in auto.requests if "Tamil" in str(r["body"].get("system"))][-1]
+    assert auto.shorten_requests
+    assert "do NOT copy" in req["body"]["messages"][0]["content"]
+
+
+def test_long_text_is_still_approved_when_shortening_drops_a_number(admin, auto):
+    auto.by_language = {"ta": LONG_TA, "hi": HI, "short_ta": "குழாய் இணைப்பில் கசிவு உள்ளது, உடனே சரிபார்க்கவும்."}
+    d = new_complaint(admin, "Leak at the pipe joint. Length must be 110 mm.")
+    p = d["parts"][0]
+    # the shorter text lost "110", so the full text is kept; length alone does not block approval
+    assert p["translation"]["tamil_text"] == LONG_TA and p["translation_state"] == "approved"

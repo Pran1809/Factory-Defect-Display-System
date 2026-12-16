@@ -122,13 +122,15 @@ class FakeAnthropic(BaseHTTPRequestHandler):
     reply = ""
     by_language = None   # {"hi": text, "ta": text}: answer by the language the system prompt asks for
     requests: list = []
+    shorten_requests: list = []   # the extra "shorten for the TV" calls, kept apart so request counts stay simple
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        FakeAnthropic.requests.append({"body": body, "path": self.path, "key": self.headers.get("x-api-key") or (self.headers.get("Authorization") or "").removeprefix("Bearer ")})
+        (FakeAnthropic.shorten_requests if str(body.get("system", "")).startswith("You shorten")
+         else FakeAnthropic.requests).append({"body": body, "path": self.path, "key": self.headers.get("x-api-key") or (self.headers.get("Authorization") or "").removeprefix("Bearer ")})
         mode, status, payload = FakeAnthropic.mode, 200, None
         err = lambda t, m: {"type": "error", "error": {"type": t, "message": m}}
         if mode == "bad_key":
@@ -162,8 +164,11 @@ class FakeAnthropic(BaseHTTPRequestHandler):
     def _message(body, text):
         if FakeAnthropic.by_language:
             system = str(body.get("system"))
-            text = FakeAnthropic.by_language["hi" if "Hindi" in system else "ta" if "Tamil" in system else "x"] \
-                if ("Hindi" in system or "Tamil" in system) else text
+            lang = "hi" if "Hindi" in system else "ta" if "Tamil" in system else None
+            if lang and system.startswith("You shorten"):
+                text = FakeAnthropic.by_language.get("short_" + lang, FakeAnthropic.by_language[lang])
+            elif lang:
+                text = FakeAnthropic.by_language[lang]
         return {"id": "msg_test", "type": "message", "role": "assistant", "model": body["model"],
                 "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": None,
                 "usage": {"input_tokens": 1, "output_tokens": 1}}
