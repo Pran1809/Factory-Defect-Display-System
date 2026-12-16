@@ -18,8 +18,8 @@ On Vercel:
 | Login sessions key | auto-generated in `backend/data` | **must** be set as `SECRET_KEY` (32+ characters); without it sign-in answers *503 server_misconfigured* with the reason |
 | Sign-in cookie | HTTPS-only if `COOKIE_SECURE=true` | always HTTPS-only (set automatically) |
 | Database connections | pooled | one per request (Vercel functions are short-lived): use the Transaction pooler, port `6543` |
-| Where the backend runs | this PC | Tokyo (`hnd1`, set in `vercel.json`), next to the Supabase project in `ap-northeast-1` |
-| Hindi / Tamil generation | Anthropic timeout and retries as set | at most 1 retry, and the whole call kept inside the 60-second limit (about 23 s per attempt) |
+| Where the backend runs | this PC | Mumbai (`bom1`, set in `vercel.json`): TAFE Channel only answers servers in India. The database stays in its own Supabase region (check it: see `PRODUCTION-UPGRADE-PLAN.md`, Appendix A) |
+| Hindi / Tamil generation | Anthropic timeout and retries as set | at most 1 retry, and the whole call kept inside the 300-second limit (with the defaults: up to 60 s per attempt) |
 
 ## 1. Supabase
 
@@ -42,11 +42,12 @@ TiDB Cloud or DigitalOcean) and import your data:
 ## 3. Vercel project
 
 1. **Add New → Project →** import the GitHub repository. Keep the root directory as the repository root; `vercel.json` has the build settings.
-2. **Region.** `vercel.json` sets `"regions": ["hnd1"]` (Tokyo) so the backend runs next to the Supabase project
-   (`ap-northeast-1`). Every request opens a new encrypted database connection, so a far-away region would add
-   roughly a second to each request and slow down the check of large uploads. If the Supabase project is ever moved,
-   change `regions` to the Vercel region closest to it. After the first deploy, check **Project → Settings →
-   Functions → Function Region** shows Tokyo.
+2. **Region.** `vercel.json` sets `"regions": ["bom1"]` (Mumbai), because TAFE Channel only answers servers in
+   India. (Earlier versions used Tokyo, `hnd1`, next to a Supabase project in `ap-northeast-1`.) If the Supabase project
+   is in another region, every request crosses between the two regions: each request opens a new encrypted database
+   connection, so a far-away database adds time to every request and slows down the check of large uploads. Keep
+   `bom1` while the site reads TAFE. After the deploy, check **Project → Settings → Functions → Function Region**
+   shows Mumbai.
 3. **Settings → Environment Variables**: add the variables below. Tick **Production** (and **Preview** if you test on
    preview deployments, ideally with a separate test database and bucket).
 
@@ -72,8 +73,8 @@ TiDB Cloud or DigitalOcean) and import your data:
 | `AI_TRANSLATION_ENABLED` | `true` (or `false` to switch AI off; manual Hindi / Tamil keeps working) | no |
 | `ANTHROPIC_API_KEY` | your Anthropic key. Only the server uses it; it never reaches the browser | yes |
 | `ANTHROPIC_MODEL` | optional, default `claude-sonnet-5-5` | no |
-| `ANTHROPIC_TIMEOUT_SECONDS`, `ANTHROPIC_MAX_RETRIES` | optional. On Vercel they are capped automatically: at most 1 retry, and every attempt plus the pause before the retry fits inside `FUNCTION_MAX_SECONDS` minus 10 s (with the defaults: 2 attempts of about 23 s). If Anthropic is slower than that, the editor shows "Anthropic took too long to respond. Please retry." | no |
-| `FUNCTION_MAX_SECONDS` | optional, default `60`. Only change it together with `maxDuration` in `vercel.json` | no |
+| `ANTHROPIC_TIMEOUT_SECONDS`, `ANTHROPIC_MAX_RETRIES` | optional. On Vercel they are capped automatically: at most 1 retry, and every attempt plus the pause before the retry fits inside `FUNCTION_MAX_SECONDS` minus 10 s (with the defaults: 2 attempts of up to 60 s each). If Anthropic is slower than that, the editor shows "Anthropic took too long to respond. Please retry." | no |
+| `FUNCTION_MAX_SECONDS` | `300` (also the code default). It must match `maxDuration` in `vercel.json` (300). Only change the two together | no |
 
 ### Optional
 
@@ -119,7 +120,7 @@ Run `scripts/migrate_media_to_supabase.py` from the PC that has `backend/uploads
 
 ## Notes
 
-- Requests have 60 seconds (`maxDuration` in `vercel.json`, matched by `FUNCTION_MAX_SECONDS`). Checking a large video uploaded straight to the bucket, and generating a Hindi or Tamil explanation, happen within that time.
+- Requests have up to 300 seconds (`maxDuration` in `vercel.json`, matched by `FUNCTION_MAX_SECONDS`; Vercel allows 300 s on every plan with Fluid compute). Checking a large video uploaded straight to the bucket and generating a Hindi or Tamil explanation happen within that time; one TAFE sync call works about 4 minutes, and the Sync page continues it until it is finished.
 - The first request after a quiet period starts a new function ("cold start") and takes several seconds longer.
 - The failed sign-in limit (8 tries per 15 minutes) is counted per running function instance, so it is weaker on Vercel than on this PC.
 - If someone closes the browser after a direct upload but before it is confirmed, the object stays in the bucket with no record. It does no harm and can be deleted in the Supabase dashboard.

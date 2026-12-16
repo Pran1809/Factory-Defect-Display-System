@@ -50,8 +50,9 @@ the factory PC, which has no time limit:
 backend\.venv\Scripts\python.exe scripts\tafe_sync.py --from 01/01/2023
 ```
 
-Only notifications from the last `TAFE_COMPLAINT_DAYS` days become new complaints. Older ones are stored as
-**history**: they feed analytics, repeat alerts and the AI description estimate.
+Every notification read becomes a **draft** complaint, whatever its date (there is no age limit any more;
+`TAFE_COMPLAINT_DAYS` was removed on 16/12/2026). A big backfill therefore makes one draft per notification, plus
+the automatic Hindi / Tamil for each: nothing is published until an admin publishes it.
 
 ## 2. Editing and field locks
 
@@ -103,29 +104,35 @@ Everything from PPP stays the same. New:
 | `TAFE_USER`, `TAFE_PASS` | – | **Required.** TAFE Channel sign-in. Secret: never in GitHub, chat or screenshots |
 | `TAFE_PLANTS` | `1000,1030` | Plant codes to read |
 | `TAFE_SYNC_DAYS` | `45` | Days each scheduled sync looks back |
-| `TAFE_COMPLAINT_DAYS` | `45` | Only notifications this recent become new complaints |
 | `TAFE_SYNC_TIMES` | `07:00,13:00` | India time, used by the PC scheduler |
 | `TAFE_SCHEDULER` | `true` | PC only: run the sync at those times while the server runs |
 | `TAFE_AUTO_AI` | `true` | AI tidy + category + Hindi/Tamil drafts after each sync |
-| `CRON_SECRET` | – | **Required on Vercel.** Long random value; Vercel Cron sends it, other callers are refused |
+| `CRON_SECRET` | – | **Needed on Vercel for the daily schedule.** Long random value; Vercel Cron sends it, other callers are refused. While it is not set, every scheduled call is refused (so nothing syncs by itself) |
 | `TAFE_URL`, `TAFE_COMPANY`, `TAFE_VENDOR` | TAFE defaults | Only if TAFE changes them |
 | `FUNCTION_MAX_SECONDS` | `300` | Must match `maxDuration` in `vercel.json` |
 
-## 4. Deploying on Vercel (a new, separate project)
+## 4. Deploying on Vercel (upgrade of the existing site)
 
-Follow `DEPLOY-VERCEL.md`, with these differences:
+**Decision (16/12/2026, project owner):** the Rejection Hub is deployed as an **upgrade of the existing PPP site**.
+It keeps the **same domain, the same Vercel project, the same Supabase project and the same `defect-media` bucket**.
+No new Vercel project and no new database are created. The step-by-step plan, with backups, the exact commands and
+the rollback, is **`PRODUCTION-UPGRADE-PLAN.md`**; follow it rather than the short summary below.
 
-1. **New Vercel project** from this repository, **Production Branch = `rejection-hub`** (Settings → Git). PPP's project
-   stays as it is.
+Follow `DEPLOY-VERCEL.md` for the settings, with these differences:
+
+1. **Same Vercel project.** The new code reaches it through a reviewed pull request into that project's existing
+   production branch (Vercel → Settings → Git shows which branch). The domain stays attached; no DNS change.
 2. **Region is Mumbai (`bom1`)** in `vercel.json`, because **TAFE Channel only answers servers in India**.
-   - Create the **Supabase project in Mumbai (ap-south-1)** as well, so the database is close. Put its CA
-     certificate in `backend/certs/supabase-ca.crt`, or keep the current one if you reuse the same Supabase
-     organisation.
-   - Do not reuse PPP's Tokyo database for this site.
-3. Add the variables from DEPLOY-VERCEL.md, plus `TAFE_USER`, `TAFE_PASS` (mark it **Sensitive**), `CRON_SECRET`
-   (32+ random characters, **Sensitive**) and `FUNCTION_MAX_SECONDS=300`.
-4. **Migrations:** run `alembic upgrade head` from the PC against the new database (section 4 of DEPLOY-VERCEL.md).
-   Migration `0009` only adds tables and columns, and every existing row keeps its values.
+   - The existing Supabase project stays where it is. Check its region before the upgrade
+     (`PRODUCTION-UPGRADE-PLAN.md`, Appendix A): if it is not in Mumbai, every request crosses between the two
+     regions, so measure the speed on a Preview deployment first.
+   - Keep the existing CA certificate (`backend/certs/supabase-ca.crt`); it belongs to the existing project.
+3. Keep the existing variables. Make sure `AUTO_MIGRATE=false` is set, and add `FUNCTION_MAX_SECONDS=300`.
+   **Later, only after approval:** `TAFE_USER`, `TAFE_PASS` (mark it **Sensitive**) and then `CRON_SECRET`
+   (32+ random characters, **Sensitive**) to switch on the daily schedule.
+4. **Migrations:** back up first, then run the two new migrations (`0009`, `0010`) from the PC against the existing
+   database (exact commands: `PRODUCTION-UPGRADE-PLAN.md`, Appendix B). Both only add tables and columns; every
+   existing complaint, photo, translation and user keeps its values.
 5. **Schedule:** `vercel.json` has four daily cron triggers: 07:30, 08:30, 13:30 and 14:30 India time.
    - On the free **Hobby** plan each fires once a day, at some minute inside its hour, and a call may work about
      4 minutes. The second trigger of each slot continues or retries the first.

@@ -1,5 +1,5 @@
 """Run a TAFE Channel sync from the PC, without any time limit. Use it for the first big backfill of past years
-(history for analytics and repeat alerts), or whenever you want a sync from the command line.
+(every notification becomes a draft complaint), or whenever you want a sync from the command line.
 
 Usage (from the project folder, with the project's Python):
   backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py                       -> the last TAFE_SYNC_DAYS days
@@ -7,7 +7,7 @@ Usage (from the project folder, with the project's Python):
   backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py --from 01/01/2023 --to 31/12/2026
 
 It reads TAFE_USER / TAFE_PASS and DATABASE_URL from backend\\.env. READ-ONLY on TAFE: it only signs in and searches.
-Only notifications from the last TAFE_COMPLAINT_DAYS days become new complaints; older ones are kept as history.
+Every notification read becomes a draft complaint, whatever its date (nothing is published).
 TAFE only answers computers in India.
 """
 import argparse

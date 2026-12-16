@@ -118,8 +118,8 @@ class Settings(BaseSettings):
     tafe_vendor: str = "DS1615"             # our supplier code on TAFE Channel
     tafe_plants: str = "1000,1030"          # plant codes to read, comma separated
     tafe_sync_days: int = 45                # each scheduled sync looks back this many days
-    tafe_complaint_days: int = 45           # only notifications this recent become new complaints (older ones
-                                            # are kept as history for the AI, e.g. after a long backfill)
+    # (TAFE_COMPLAINT_DAYS was removed: notifications of any date can become draft complaints. An old .env line
+    #  with it is simply ignored.)
     tafe_window_days: int = 31              # one TAFE search covers at most this many days (longer ranges are split)
     tafe_timeout_seconds: float = 75
     tafe_tries: int = 2

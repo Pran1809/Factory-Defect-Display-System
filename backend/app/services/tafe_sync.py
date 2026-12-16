@@ -258,6 +258,8 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
 
     def save(status: str | None = None, error: str | None = None):
         prog["done"], prog["failed"], prog["seen"] = sorted(done), failed, sorted(seen)
+        if "first_unit" in prog or "outcomes" in prog:   # runs from 16/12/2026: totals from per-notification records
+            stats.update(run_totals(prog))
         run.progress, run.stats = jdump(prog), jdump(stats)
         run.heartbeat_at = utcnow()
         if status:
@@ -305,7 +307,7 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
                 while True:
                     try:
                         if u["kind"] == "tips":
-                            results[str(i)] = _unit_tips(db, client, lists, u, stats, note, progress, seen)
+                            results[str(i)] = _unit_tips(db, client, lists, u, stats, note, progress, seen, i, prog)
                         else:
                             results[str(i)] = _unit_resp(db, client, lists, u, stats, note)
                         failed.pop(str(i), None)
@@ -342,7 +344,14 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
                             break
                         note(f"{label}: {e} Trying this search once more.")
             elif u["kind"] == "complaints":
-                results[str(i)] = _unit_complaints(db, run, stats, note)
+                res = _unit_complaints(db, run, stats, note)
+                prog["outcomes"] = merge_outcomes(prog.get("outcomes", {}), res.pop("outcomes"))
+                results[str(i)] = res
+                t = run_totals(prog)
+                note(f"run totals: {t['complaints_considered']} notification(s) considered: "
+                     f"{t['complaints_created']} created, {t['complaints_updated']} updated, "
+                     f"{t['complaints_unchanged']} unchanged, {t['complaints_skipped']} skipped, "
+                     f"{t['complaints_failed']} failed to save")
                 done.add(i)
             elif u["kind"] == "ai":
                 if not _unit_ai(db, run, stats, note, deadline, progress):
@@ -441,7 +450,11 @@ def _store_row(db: Session, level: str, row, stats, n: TafeNotification | None) 
     return n, needs
 
 
-def _unit_tips(db, client, lists, u, stats, note, progress, seen: set) -> dict:
+def _unit_tips(db, client, lists, u, stats, note, progress, seen: set, i: int | None = None,
+               track: dict | None = None) -> dict:
+    """One TIPS search. `track` (the run's progress) records, per notification number, the search that listed it
+    first ("first_unit") and whether THIS run created it ("new_nos"), so the run's totals count every notification
+    once even when a search is tried again or retried later."""
     from .tafe.reader import TipsList
     level, label = u["level"], unit_label(u)
     lst = lists.get(level)
@@ -451,20 +464,33 @@ def _unit_tips(db, client, lists, u, stats, note, progress, seen: set) -> dict:
     retried_before = lst.detail_retries
     nos = [r.notification_no for r in search.rows]
     seen.update(nos)
+    track = {} if track is None else track
+    first = track.setdefault("first_unit", {})
+    for no in nos:
+        first.setdefault(no, i)
+    repeats = sum(1 for no in nos if first[no] != i)   # already listed by another search of this run
     stored = {}
     for part in _chunks(nos):   # one query for the whole page of results instead of one per row
         stored.update({n.notification_no: n for n in db.execute(
             select(TafeNotification).where(TafeNotification.notification_no.in_(part))).scalars()})
-    pending, new = [], 0
+    pending = []
+    new_nos = set(track.get("new_nos", []))
     for row in search.rows:
         n, needs = _store_row(db, level, row, stats, stored.get(row.notification_no))
-        new += row.notification_no not in stored
+        if row.notification_no not in stored:
+            new_nos.add(row.notification_no)
         stored[row.notification_no] = n
         if needs:
             pending.append((row, n))
     db.commit()
+    track["new_nos"] = sorted(new_nos)
+    mine = [no for no in nos if first[no] == i]
+    new = sum(1 for no in mine if no in new_nos)
+    existing = len(mine) - new
     extra = f" (TAFE listed {search.duplicates} of them more than once; each is stored once)" if search.duplicates else ""
-    note(f"{label}: {len(search.rows)} notification(s) found{extra}, {new} new, {len(pending)} need details")
+    also = f", {repeats} already listed by another search" if repeats else ""
+    note(f"{label}: {len(search.rows)} notification(s) found{extra}, {new} new, {existing} existing{also}, "
+         f"{len(pending)} need details")
     read = bad = unreadable = 0
     for k, (row, n) in enumerate(pending):
         client.check_time(40)
@@ -505,7 +531,9 @@ def _unit_tips(db, client, lists, u, stats, note, progress, seen: set) -> dict:
              + (f" ({retried} read a second time after an empty or wrong TAFE page)" if retried else ""))
     # counted only when the whole search finished, so a search tried again (session expired) is not counted twice
     stats["listed"] = stats.get("listed", 0) + len(search.rows)
-    return {"found": len(search.rows), "new": new, "details_needed": len(pending), "details_read": read,
+    # found = new + existing + repeats; "duplicates" are extra rows TAFE showed for the same notification
+    return {"found": len(search.rows), "new": new, "existing": existing, "repeats": repeats,
+            "details_needed": len(pending), "details_read": read,
             "details_failed": bad, "details_unreadable": unreadable, "details_retried": retried,
             "duplicates": search.duplicates}
 
@@ -558,25 +586,24 @@ def _scope_rows(db: Session, run: SyncRun) -> list[TafeNotification]:
 
 
 # Why a notification of a run got no new complaint. Checked in this order; each notification gets ONE outcome.
+# There is NO age limit: a notification of any date that TAFE returns can become a (draft) complaint. Only a
+# genuine problem with the record keeps it from becoming one.
 SKIP_REASONS = {
     "no_part_number": "no part number",
     "no_date": "no notification date",
-    "older_than_window": "older than the {days}-day complaint window",
     "deleted": "complaint deleted on purpose before",
     "no_details": "TAFE details not read yet",
     "failed": "could not be saved (error)",
 }
-HISTORY = "older_than_window"   # kept as historical notifications (analytics, AI), on purpose
 
 
-def skip_reason(n: TafeNotification, oldest: date) -> str | None:
-    """Why this notification (which has no complaint yet) gets no new complaint; None: it gets one."""
+def skip_reason(n: TafeNotification) -> str | None:
+    """Why this notification (which has no complaint yet) gets no new complaint; None: it gets one.
+    Its age is never a reason (the old TAFE_COMPLAINT_DAYS window was removed on 16/12/2026)."""
     if not n.part_number:
         return "no_part_number"
     if not n.notification_date:
         return "no_date"
-    if n.notification_date < oldest:
-        return "older_than_window"
     if jload(n.detail, {}).get("_dismissed"):
         return "deleted"
     if not jload(n.defect_texts, []) and n.details_error != NO_DEFECT_TEXT:
@@ -584,17 +611,60 @@ def skip_reason(n: TafeNotification, oldest: date) -> str | None:
     return None
 
 
-def skipped_message(skipped: dict, days: int) -> str:
-    """'7 notifications skipped: 7 older than the 45-day complaint window. Retained as historical notifications.'"""
-    total = sum(skipped.values())
-    if not total:
-        return ""
-    parts = [f"{n} {SKIP_REASONS[k].format(days=days)}" for k, n in skipped.items() if n]
-    msg = f"{total} notification{'s' if total != 1 else ''} skipped: {', '.join(parts)}."
-    if skipped.get(HISTORY):
-        msg += (" Retained as historical notifications." if skipped[HISTORY] == total else
-                f" The {skipped[HISTORY]} older one(s) are retained as historical notifications.")
+def skipped_message(skipped: dict) -> str:
+    """'2 notifications skipped: 1 no part number, 1 TAFE details not read yet. 1 could not be saved (error).'"""
+    reasons = {k: n for k, n in skipped.items() if n and k != "failed"}
+    total = sum(reasons.values())
+    msg = ""
+    if total:
+        parts = [f"{n} {SKIP_REASONS[k]}" for k, n in reasons.items()]
+        msg = f"{total} notification{'s' if total != 1 else ''} skipped: {', '.join(parts)}."
+    if skipped.get("failed"):
+        msg = f"{msg} {skipped['failed']} {SKIP_REASONS['failed']}.".strip()
     return msg
+
+
+OUTCOMES = ("created", "updated", "unchanged")
+
+
+def merge_outcomes(old: dict, new: dict) -> dict:
+    """The run's ONE final outcome per notification, when its complaint step runs more than once (Retry): the latest
+    outcome wins, except that a complaint this run created or updated stays "created" / "updated" when a later pass
+    finds nothing new."""
+    out = dict(old)
+    for no, code in new.items():
+        before = out.get(no)
+        if before == "created" and code in ("updated", "unchanged"):
+            continue
+        if before == "updated" and code == "unchanged":
+            continue
+        out[no] = code
+    return out
+
+
+def run_totals(prog: dict) -> dict:
+    """Run totals from the per-notification records. By construction they reconcile:
+    listed (each notification once) = new + existing; duplicates = the extra rows TAFE showed for notifications
+    already listed (within a search, or by another search of the run); and
+    considered = created + updated + unchanged + skipped + failed to save."""
+    first = prog.get("first_unit", {})
+    new_nos = set(prog.get("new_nos", []))
+    units, results = prog.get("units", []), prog.get("results", {})
+    unique = len(first)
+    new = sum(1 for no in first if no in new_nos)
+    dups = sum((results.get(str(k), {}).get("duplicates") or 0) + (results.get(str(k), {}).get("repeats") or 0)
+               for k, u in enumerate(units) if u.get("kind") == "tips")
+    outcomes = prog.get("outcomes", {})
+    counts: dict = {}
+    for code in outcomes.values():
+        counts[code] = counts.get(code, 0) + 1
+    reasons = {k: counts[k] for k in SKIP_REASONS if k != "failed" and counts.get(k)}
+    return {"listed": unique, "unique_notifications": unique, "new_notifications": new,
+            "existing_notifications": unique - new, "duplicates": dups,
+            "complaints_considered": len(outcomes), "complaints_created": counts.get("created", 0),
+            "complaints_updated": counts.get("updated", 0), "complaints_unchanged": counts.get("unchanged", 0),
+            "complaints_skipped": sum(reasons.values()), "skipped_reasons": reasons,
+            "complaints_failed": counts.get("failed", 0), "skipped_other": sum(reasons.values())}
 
 
 def _unit_complaints(db, run, stats, note) -> dict:
@@ -602,8 +672,6 @@ def _unit_complaints(db, run, stats, note) -> dict:
     outcome - created / updated / unchanged (it already has an up-to-date complaint) / skipped with a reason -
     so the counts always add up to the number considered."""
     rows = _scope_rows(db, run)
-    days = get_settings().tafe_complaint_days
-    oldest = date.today() - timedelta(days=days)
     # load every complaint needed with two queries (not one per notification)
     by_id, by_no = {}, {}
     for part in _chunks([n.complaint_id for n in rows if n.complaint_id]):
@@ -614,33 +682,40 @@ def _unit_complaints(db, run, stats, note) -> dict:
             select(Complaint).where(Complaint.notification_no.in_(part)).options(selectinload(Complaint.parts))).scalars()})
     made = updated = linked_same = 0
     same: list[int] = []
+    outcomes: dict[str, str] = {}   # notification number -> its ONE outcome in this pass
     skipped = {k: 0 for k in SKIP_REASONS}
     touched_published = False
     for k, n in enumerate(rows):
         c = by_id.get(n.complaint_id) if n.complaint_id else by_no.get(n.notification_no)
         if c is None:
-            reason = skip_reason(n, oldest)
+            reason = skip_reason(n)
             if reason:
                 skipped[reason] += 1
+                outcomes[n.notification_no] = reason
                 continue
         if c is not None and unchanged(c, n):
             same.append(c.id)   # nothing new from TAFE: not written again
+            outcomes[n.notification_no] = "unchanged"
             continue
         try:
             with db.begin_nested():          # one notification that cannot be saved does not stop the others
                 c, created, changed = apply_notification(db, n, c)
-        except Exception as e:  # noqa: BLE001 - recorded as a skip with its reason, never lost silently
+        except Exception as e:  # noqa: BLE001 - recorded with its reason, never lost silently
             skipped["failed"] += 1
+            outcomes[n.notification_no] = "failed"
             log.exception("complaint for notification %s could not be saved", n.notification_no)
             note(f"complaint for notification {n.notification_no} could not be saved: {type(e).__name__}: {str(e)[:150]}")
             continue
         if created:
             made += 1
+            outcomes[n.notification_no] = "created"
         elif changed:
             updated += 1
             touched_published |= c.status_code == PUBLISHED
+            outcomes[n.notification_no] = "updated"
         else:
             linked_same += 1      # an existing complaint with nothing new (only linked to its notification)
+            outcomes[n.notification_no] = "unchanged"
         if k % 25 == 24:
             db.commit()
     if same:   # only the "last read from TAFE" time; the complaint's own "updated" time stays as it is
@@ -651,25 +726,26 @@ def _unit_complaints(db, run, stats, note) -> dict:
                        .execution_options(synchronize_session=False))
     db.commit()
     unchanged_n = len(same) + linked_same
-    history = skipped[HISTORY]
-    other = sum(skipped.values()) - history
-    stats["complaints_created"] = stats.get("complaints_created", 0) + made
-    stats["complaints_updated"] = stats.get("complaints_updated", 0) + updated
-    stats["complaints_unchanged"] = stats.get("complaints_unchanged", 0) + unchanged_n
-    stats["history_only"] = stats.get("history_only", 0) + history
-    stats["skipped_other"] = stats.get("skipped_other", 0) + other
-    stats["complaint_days"] = days
-    message = skipped_message(skipped, days)
+    failed_n = skipped["failed"]
+    other = sum(skipped.values()) - failed_n
+    message = skipped_message(skipped)
     note(f"complaints: {len(rows)} notification(s) considered: {made} created, {updated} updated, "
-         f"{unchanged_n} unchanged, {history} retained as history, {other} skipped for other reasons")
+         f"{unchanged_n} unchanged, {other} skipped, {failed_n} failed to save")
     if message:
         note(message)
-    if made + updated + unchanged_n + history + other != len(rows):   # never expected; reported, never hidden
+    if made + updated + unchanged_n + other + failed_n != len(rows) or len(outcomes) != len(rows):
+        # never expected; reported in the log and the run, never hidden, and the sync goes on
         log.error("sync %s: complaint outcomes (%s) do not add up to %s notifications", run.run_key,
-                  (made, updated, unchanged_n, history, other), len(rows))
+                  (made, updated, unchanged_n, other, failed_n), len(rows))
+        note(f"WARNING: the complaint outcomes do not add up to the {len(rows)} notifications considered")
+    # this pass's figures; when the step runs inside a sync, execute() replaces them with the whole run's totals
+    stats.update({k: v for k, v in run_totals({"outcomes": outcomes}).items()
+                  if k.startswith("complaints_") or k in ("skipped_reasons", "skipped_other")})
+    # "history" stays in the result (always 0) so runs saved before 16/12/2026 and new ones have the same shape
     return {"considered": len(rows), "created": made, "updated": updated, "unchanged": unchanged_n,
-            "history": history, "skipped_other": other, "skipped": {k: v for k, v in skipped.items() if v},
-            "window_days": days, "message": message}
+            "history": 0, "skipped_other": other, "failed": failed_n,
+            "skipped": {k: v for k, v in skipped.items() if v and k != "failed"},
+            "message": message, "outcomes": outcomes}
 
 
 def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
@@ -788,6 +864,9 @@ def run_json(run: SyncRun) -> dict:
         "problems": [{"unit": unit_label(units[int(k)]) if int(k) < len(units) else k, "message": v}
                      for k, v in prog.get("failed", {}).items()],
         "stats": jload(run.stats, {}), "error": run.error,
+        # runs from 16/12/2026 keep one outcome per notification: their totals always reconcile (the page shows
+        # the full breakdown); older runs only have the figures they stored then
+        "detailed": "first_unit" in prog or "outcomes" in prog,
         "log": (run.log or "").splitlines()[-200:],
         "started_at": run.started_at.isoformat(timespec="seconds") + "Z",
         "heartbeat_at": run.heartbeat_at.isoformat(timespec="seconds") + "Z",

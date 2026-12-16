@@ -410,6 +410,8 @@
 .run-card { margin-bottom: 16px; }
 .run-log-row > td { padding: 0 0 12px !important; background: transparent; }
 .run-log-row .run-card { margin: 4px 0 0; box-shadow: none; }
+.run-totals { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.run-totals p { margin: 0; }
 .tafe-panel .pill-row { margin: 4px 0 12px; }
 .kv-table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); margin: 8px 0; }
 .kv-table th, .kv-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }

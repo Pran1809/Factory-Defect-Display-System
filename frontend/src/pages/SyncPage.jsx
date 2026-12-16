@@ -64,7 +64,11 @@ export default function SyncPage() {
   const report = (run) => {
     const s = run.stats || {}
     const skips = complaintStep(run)?.message
-    if (run.status === 'done') toast(`Sync finished: ${s.complaints_created || 0} new complaint(s), ${s.complaints_updated || 0} updated.${skips ? ` ${skips}` : ''}`)
+    // the same figures as the run history and the log (one outcome per notification)
+    const done = run.detailed
+      ? `Sync finished: ${s.listed || 0} listed (${s.new_notifications || 0} new, ${s.existing_notifications || 0} existing, ${s.duplicates || 0} duplicates). Complaints: ${s.complaints_created || 0} created, ${s.complaints_updated || 0} updated, ${s.complaints_unchanged || 0} unchanged, ${s.complaints_skipped || 0} skipped, ${s.complaints_failed || 0} failed to save.`
+      : `Sync finished: ${s.complaints_created || 0} new complaint(s), ${s.complaints_updated || 0} updated.${skips ? ` ${skips}` : ''}`
+    if (run.status === 'done') toast(done, s.complaints_failed ? 'error' : undefined)
     else if (run.status === 'incomplete') toast(`Sync finished, but some TAFE searches failed: ${run.error || 'see the log'}. Use Retry to read only those again.`, 'error')
     else toast(run.error || 'The sync did not finish. See the log below.', 'error')
   }
@@ -135,7 +139,7 @@ export default function SyncPage() {
               <div><dt>Started by</dt><dd>{status.where === 'vercel' ? (status.cron_secret_set ? 'Vercel Cron' : 'Vercel Cron — CRON_SECRET is missing, so scheduled runs are refused') : (status.scheduler_on ? 'this server, while it is running' : 'nothing (TAFE_SCHEDULER is off)')}</dd></div>
               <div><dt>Reads</dt><dd>Only <strong>yesterday</strong>'s notifications (India time){status.schedule_day ? `: a run today reads ${fmtDay(status.schedule_day)}` : ''}</dd></div>
               <div><dt>Plants</dt><dd>{status.plants.join(', ')} (company {status.company})</dd></div>
-              <div><dt>New complaints</dt><dd>for notifications from the last {status.complaint_days} days</dd></div>
+              <div><dt>New complaints</dt><dd>for every notification read, whatever its date (always as drafts)</dd></div>
               <div><dt>AI after sync</dt><dd>{status.auto_ai ? (status.ai.available ? 'tidies the text, picks a category, drafts Hindi and Tamil' : `off: ${status.ai.message}`) : 'off (TAFE_AUTO_AI=false)'}</dd></div>
             </dl>
           </section>
@@ -156,7 +160,7 @@ export default function SyncPage() {
             <button className="btn btn-primary btn-block" disabled={busy || !status.configured || status.busy || !!ask} onClick={prepare}>
               {busy ? 'Syncing… keep this page open' : 'Sync now'}
             </button>
-            <p className="muted small side-note">Use a longer range to start over after a gap. For years of history (for analytics and repeat alerts), run <code>scripts\tafe_sync.py --from 01/01/2023</code> on the factory PC.</p>
+            <p className="muted small side-note">Use a longer range to start over after a gap. For years of history, run <code>scripts\tafe_sync.py --from 01/01/2023</code> on the factory PC. Every notification read becomes a draft complaint (never published automatically).</p>
           </section>
         </div>
       )}
@@ -198,7 +202,7 @@ export default function SyncPage() {
                       <td data-label="How">{r.trigger === 'schedule' ? 'Scheduled' : r.trigger === 'cli' ? 'PC script' : 'Sync now'}{r.tries > 1 ? ` (try ${r.tries})` : ''}</td>
                       <td className="small" data-label="Dates">{fmtDay(r.date_from)} – {fmtDay(r.date_to)}</td>
                       <td data-label="Result"><span className={`pill pill-${tone}`}>{label}</span>{r.error && <div className="muted small">{r.error}</div>}</td>
-                      <td className="small" data-label="Found">{s.listed || 0} listed · {s.new_notifications || 0} new · {s.complaints_created || 0} created · {s.complaints_updated || 0} updated{s.history_only ? ` · ${s.history_only} history only` : ''}{s.skipped_other ? ` · ${s.skipped_other} skipped` : ''}</td>
+                      <td className="small" data-label="Found">{runSummary(r)}</td>
                       <td className="row-actions">
                         <button className="btn btn-sm" aria-expanded={open?.id === r.id} aria-controls={`run-log-${r.id}`}
                           disabled={opening === r.id} onClick={() => showLog(r)}>
@@ -228,24 +232,90 @@ export default function SyncPage() {
 const seconds = (a, b) => (a && b ? Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000)) : null)
 const STEP = { done: ['Done', 'pass'], failed: ['Failed', 'reject'], waiting: ['Waiting', 'neutral'] }
 
+const SKIP_LABELS = {
+  no_part_number: 'no part number', no_date: 'no notification date', deleted: 'complaint deleted on purpose before',
+  no_details: 'TAFE details not read yet',
+}
+const reasonsText = (reasons) => Object.entries(reasons || {}).filter(([, n]) => n).map(([k, n]) => `${n} ${SKIP_LABELS[k] || k}`).join(', ')
+
+/** One line for the run history: the full breakdown for runs from 16/12/2026, the stored figures for older runs. */
+function runSummary(r) {
+  const s = r.stats || {}
+  if (!r.detailed) {
+    return `${s.listed || 0} listed · ${s.new_notifications || 0} new · ${s.complaints_created || 0} created · ${s.complaints_updated || 0} updated${s.history_only ? ` · ${s.history_only} history only` : ''}${s.skipped_other ? ` · ${s.skipped_other} skipped` : ''}`
+  }
+  const parts = [`${s.listed || 0} listed`, `${s.new_notifications || 0} new`, `${s.existing_notifications || 0} existing`]
+  if (s.duplicates) parts.push(`${s.duplicates} duplicate${s.duplicates === 1 ? '' : 's'}`)
+  parts.push(`${s.complaints_created || 0} created`, `${s.complaints_updated || 0} updated`, `${s.complaints_unchanged || 0} unchanged`)
+  if (s.complaints_skipped) parts.push(`${s.complaints_skipped} skipped`)
+  if (s.complaints_failed) parts.push(`${s.complaints_failed} failed to save`)
+  return parts.join(' · ')
+}
+
+/** The whole run's figures (runs from 16/12/2026): every notification has exactly one outcome, so they add up. */
+function RunTotals({ s }) {
+  const listedOk = (s.listed || 0) === (s.new_notifications || 0) + (s.existing_notifications || 0)
+  const outcomeOk = (s.complaints_considered || 0) === (s.complaints_created || 0) + (s.complaints_updated || 0)
+    + (s.complaints_unchanged || 0) + (s.complaints_skipped || 0) + (s.complaints_failed || 0)
+  const reasons = reasonsText(s.skipped_reasons)
+  return (
+    <div className="run-totals">
+      <div className="table-wrap">
+        <table className="table">
+          <thead><tr><th>Notifications listed</th><th>New</th><th>Existing</th><th>Duplicates</th><th>Details read</th><th>Details failed</th></tr></thead>
+          <tbody>
+            <tr>
+              <td data-label="Listed">{s.listed || 0}</td><td data-label="New">{s.new_notifications || 0}</td>
+              <td data-label="Existing">{s.existing_notifications || 0}</td><td data-label="Duplicates">{s.duplicates || 0}</td>
+              <td data-label="Details read">{s.details_read || 0}</td><td data-label="Details failed">{s.details_failed || 0}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="table-wrap">
+        <table className="table">
+          <thead><tr><th>Notifications considered</th><th>Created</th><th>Updated</th><th>Unchanged</th><th>Skipped</th><th>Failed to save</th></tr></thead>
+          <tbody>
+            <tr>
+              <td data-label="Considered">{s.complaints_considered || 0}</td><td data-label="Created">{s.complaints_created || 0}</td>
+              <td data-label="Updated">{s.complaints_updated || 0}</td><td data-label="Unchanged">{s.complaints_unchanged || 0}</td>
+              <td data-label="Skipped">{s.complaints_skipped || 0}</td><td data-label="Failed to save">{s.complaints_failed || 0}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="muted small">
+        Duplicates are extra rows TAFE showed for a notification already listed; each notification is stored once.
+        {' '}"Considered" also counts notifications of these dates that were stored by earlier syncs.
+        {reasons && <><br /><strong>Skipped:</strong> {reasons}.</>}
+        {s.complaints_failed ? <><br /><strong>Failed to save:</strong> {s.complaints_failed} (the reason is in the log below).</> : null}
+      </p>
+      {!(listedOk && outcomeOk) && <div className="callout callout-reject">These figures do not add up. Please report this run; the log below has the details.</div>}
+      <p className="small">{s.ai_done || 0} tidied by AI, {s.translated || 0} translated, {s.requests || 0} requests to TAFE.</p>
+    </div>
+  )
+}
+
 /** The complaint step of a run (its outcome counts), if it has run. */
 const complaintStep = (run) => (run.steps || []).find((x) => x.kind === 'complaints' && x.considered != null)
 
 /** What happened to every notification of the run: created / updated / unchanged / history / skipped (why). */
 function ComplaintOutcome({ step }) {
   if (!step) return null
+  // runs saved before the age rule was removed can have "retained as history" notifications: still shown for them
+  const oldHistory = step.history > 0
   return (
     <div className="table-wrap">
       <table className="table">
-        <thead><tr><th>Notifications considered</th><th>Created</th><th>Updated</th><th>Unchanged</th><th>Retained as history</th><th>Skipped (other)</th></tr></thead>
+        <thead><tr><th>Notifications considered</th><th>Created</th><th>Updated</th><th>Unchanged</th>{oldHistory && <th>Retained as history</th>}<th>Skipped</th></tr></thead>
         <tbody>
           <tr>
             <td data-label="Considered">{step.considered}</td><td data-label="Created">{step.created}</td><td data-label="Updated">{step.updated}</td><td data-label="Unchanged">{step.unchanged}</td>
-            <td data-label="History">{step.history}</td><td data-label="Skipped">{step.skipped_other}</td>
+            {oldHistory && <td data-label="History">{step.history}</td>}<td data-label="Skipped">{step.skipped_other}</td>
           </tr>
         </tbody>
       </table>
-      {step.message && <p className="muted small">{step.message} New complaints are made only for notifications from the last {step.window_days} days.</p>}
+      {step.message && <p className="muted small">{step.message}{oldHistory ? ` (This run used the old ${step.window_days}-day rule; sync these dates again to make complaints for them.)` : ''}</p>}
     </div>
   )
 }
@@ -266,7 +336,7 @@ function RunCard({ run, live }) {
       {searches.length > 0 && (
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>TAFE search</th><th>Found</th><th>New</th><th>Details read</th><th>Result</th></tr></thead>
+            <thead><tr><th>TAFE search</th><th>Found</th><th>New</th><th>Existing</th><th>Duplicates</th><th>Details read</th><th>Result</th></tr></thead>
             <tbody>
               {searches.map((x, i) => {
                 const [label, tone] = STEP[x.state] || [x.state, 'neutral']
@@ -275,6 +345,8 @@ function RunCard({ run, live }) {
                     <td className="small" data-label="Search">{x.label}</td>
                     <td data-label="Found">{x.found ?? '–'}</td>
                     <td data-label="New">{x.kind === 'tips' ? (x.new ?? '–') : '–'}</td>
+                    <td data-label="Existing">{x.kind === 'tips' ? (x.existing ?? '–') : '–'}</td>
+                    <td data-label="Duplicates">{x.kind === 'tips' && x.found != null ? (x.duplicates || 0) + (x.repeats || 0) : '–'}</td>
                     <td data-label="Details read">{x.kind === 'tips' && x.details_needed != null ? `${x.details_read} of ${x.details_needed}${x.details_failed ? ` (${x.details_failed} failed)` : ''}` : '–'}</td>
                     <td data-label="Result"><span className={`pill pill-${tone}`}>{label}</span>{x.error && <div className="muted small">{x.error}</div>}</td>
                   </tr>
@@ -284,11 +356,13 @@ function RunCard({ run, live }) {
           </table>
         </div>
       )}
-      <p className="small">
-        {s.listed || 0} notifications listed, {s.details_read || 0} opened, {s.complaints_created || 0} complaints created,
-        {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.translated || 0} translated, {s.requests || 0} requests to TAFE.
-      </p>
-      <ComplaintOutcome step={complaintStep(run)} />
+      {run.detailed ? <RunTotals s={s} /> : <>
+        <p className="small">
+          {s.listed || 0} notifications listed, {s.details_read || 0} opened, {s.complaints_created || 0} complaints created,
+          {' '}{s.complaints_updated || 0} updated, {s.ai_done || 0} tidied by AI, {s.translated || 0} translated, {s.requests || 0} requests to TAFE.
+        </p>
+        <ComplaintOutcome step={complaintStep(run)} />
+      </>}
       {run.problems?.length > 0 && <ul className="checklist">{run.problems.map((p, i) => <li key={i}><strong>{p.unit}:</strong> {p.message}</li>)}</ul>}
       <pre className="log">{(run.log || []).join('\n')}</pre>
     </section>

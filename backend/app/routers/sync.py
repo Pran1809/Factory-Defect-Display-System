@@ -35,7 +35,7 @@ def sync_status(db: Session = Depends(get_db), admin=Depends(require_admin)):
     runs = db.execute(select(SyncRun).order_by(SyncRun.id.desc()).limit(1)).scalars().all()
     return {
         "configured": s.tafe_configured, "tafe_url": s.tafe_url, "plants": s.tafe_plant_list,
-        "company": s.tafe_company, "sync_days": s.tafe_sync_days, "complaint_days": s.tafe_complaint_days,
+        "company": s.tafe_company, "sync_days": s.tafe_sync_days,
         "schedule_scope": "yesterday", "schedule_day": yesterday_ist().isoformat(),
         "times": [t.strip() for t in s.tafe_sync_times.split(",") if t.strip()],
         "where": "vercel" if on_vercel() else "pc", "scheduler_on": (s.tafe_scheduler and not on_vercel()),

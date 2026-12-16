@@ -1,7 +1,7 @@
 """Every notification a sync considers gets exactly ONE complaint outcome, and the run says why nothing was made:
-created / updated / unchanged / retained as history (older than the complaint window) / skipped for a reason
-(no part number, no date, details not read, deleted on purpose, could not be saved). The window is always the
-configured TAFE_COMPLAINT_DAYS.
+created / updated / unchanged / skipped for a genuine reason (no part number, no date, details not read, deleted
+on purpose, could not be saved). There is NO age limit: notifications months or years old become draft complaints
+(the TAFE_COMPLAINT_DAYS window was removed on 16/12/2026).
 
 The complaint step is run directly on notifications made in the pytest database (some cases - no date, a save
 error - cannot come through the TAFE reader, which refuses such rows first); two tests go through the fake TAFE."""
@@ -15,8 +15,8 @@ from . import fake_tafe
 from .conftest import H
 
 TODAY = date.today()
-# "Recent" notifications that may stay without a complaint are dated in 2033 (inside any complaint window, outside
-# every other test's sync dates), so a later sync elsewhere never turns them into complaints and changes its counts.
+# Notifications that may stay without a complaint are dated in 2033 (outside every other test's sync dates), so a
+# later sync elsewhere never turns them into complaints and changes its counts.
 SOON = date(2033, 3, 1)
 
 
@@ -36,17 +36,12 @@ RUN_DAY = date(2031, 1, 1)   # no notification is dated here: each run's scope i
 
 @pytest.fixture
 def step(admin):
-    """run_step(key, make, seen, days=None) -> (result, stats, log lines): the complaint step of a run whose
-    searches listed exactly `seen` (so other tests' notifications are never in its scope)."""
-    from app.config import get_settings
+    """run_step(key, make, seen) -> (result, stats, log lines): the complaint step of a run whose searches listed
+    exactly `seen` (so other tests' notifications are never in its scope)."""
     from app.db import SessionLocal
     from app.services import tafe_sync
-    s = get_settings()
-    keep = s.tafe_complaint_days
 
-    def run_step(key, make, seen, days=None):
-        if days is not None:
-            s.tafe_complaint_days = days
+    def run_step(key, make, seen):
         lines = []
         with SessionLocal() as db:
             make(db)
@@ -59,38 +54,60 @@ def step(admin):
             result = tafe_sync._unit_complaints(db, run, stats, lines.append)
         return result, stats, lines
     yield run_step
-    s.tafe_complaint_days = keep
 
 
 def outcome_total(r):
-    return r["created"] + r["updated"] + r["unchanged"] + r["history"] + r["skipped_other"]
+    return r["created"] + r["updated"] + r["unchanged"] + r["history"] + r["skipped_other"] + r["failed"]
 
 
-def test_all_notifications_older_than_the_window_are_history(step):
-    old = TODAY - timedelta(days=200)
+@pytest.mark.parametrize("ago", [200, 2 * 365, 5 * 365], ids=["months-old", "two-years-old", "five-years-old"])
+def test_old_notifications_become_draft_complaints(step, ago):
+    """The 16/12/2026 case: 7 notifications read correctly but all old -> they must ALL become draft complaints."""
+    from app.db import SessionLocal
+    from app.models import Complaint
+    old = TODAY - timedelta(days=ago)
+    nos = [f"99{ago:04d}00{i}" for i in range(7)]
 
     def make(db):
-        for i in range(7):
-            _notification(db, f"990000000{i}", old)
-    r, stats, log = step("t-all-old", make, [f"990000000{i}" for i in range(7)])
-    assert (r["considered"], r["created"], r["history"], r["skipped_other"]) == (7, 0, 7, 0)
-    assert r["message"] == ("7 notifications skipped: 7 older than the 45-day complaint window. "
-                            "Retained as historical notifications.")
-    assert r["message"] in log and stats["history_only"] == 7 and stats["complaints_created"] == 0
-    assert any("7 notification(s) considered: 0 created, 0 updated, 0 unchanged, 7 retained as history, "
-               "0 skipped for other reasons" in line for line in log)
+        for no in nos:
+            _notification(db, no, old)
+    r, stats, log = step(f"t-old-{ago}", make, nos)
+    assert (r["considered"], r["created"], r["history"], r["skipped_other"]) == (7, 7, 0, 0)
+    assert r["message"] == "" and stats["complaints_created"] == 7 and "history_only" not in stats
+    assert any("7 notification(s) considered: 7 created, 0 updated, 0 unchanged, 0 skipped" in line for line in log)
+    with SessionLocal() as db:   # drafts only: an import never publishes anything
+        made = db.query(Complaint).filter(Complaint.notification_no.in_(nos)).all()
+        assert len(made) == 7 and {c.status_code for c in made} == {"draft"}
+
+
+def test_repeating_an_old_import_never_duplicates(step):
+    from app.db import SessionLocal
+    from app.models import Complaint
+    old = TODAY - timedelta(days=3 * 365)
+    nos = ["9890000001", "9890000002"]
+
+    def make(db):
+        for no in nos:
+            _notification(db, no, old)
+    first, _, _ = step("t-old-repeat-1", make, nos)
+    second, _, _ = step("t-old-repeat-2", lambda db: None, nos)
+    third, _, _ = step("t-old-repeat-3", lambda db: None, nos)
+    assert first["created"] == 2
+    assert (second["created"], second["unchanged"]) == (0, 2) and (third["created"], third["unchanged"]) == (0, 2)
+    with SessionLocal() as db:
+        assert db.query(Complaint).filter(Complaint.notification_no.in_(nos)).count() == 2
 
 
 def test_mixed_eligible_ineligible_and_every_reason_counted_once(step, monkeypatch):
     from app.services import tafe_complaints, tafe_sync
     day = SOON
-    old = TODAY - timedelta(days=90)
+    old = TODAY - timedelta(days=90)   # old, but still a complaint: age is never a reason to skip
     real_apply = tafe_complaints.apply_notification
 
     def make(db):
         _notification(db, "9910000001", day)                                   # created
         _notification(db, "9910000002", day)                                   # created
-        _notification(db, "9910000003", old)                                   # history
+        _notification(db, "9910000003", old)                                   # created (90 days old)
         _notification(db, "9910000004", day, part=None)                        # no part number
         _notification(db, "9910000005", None)                                  # no date (listed by this run)
         _notification(db, "9910000006", day, texts=None, error="empty page")   # details not read
@@ -104,13 +121,12 @@ def test_mixed_eligible_ineligible_and_every_reason_counted_once(step, monkeypat
     monkeypatch.setattr(tafe_sync, "apply_notification", apply)
     r, stats, log = step("t-mixed", make, [f"991000000{i}" for i in range(1, 9)])
     assert r["considered"] == 8 == outcome_total(r)                          # every notification: one outcome
-    assert (r["created"], r["history"], r["skipped_other"]) == (2, 1, 5)
-    assert r["skipped"] == {"no_part_number": 1, "no_date": 1, "older_than_window": 1, "deleted": 1,
-                            "no_details": 1, "failed": 1}
-    assert r["message"].startswith("6 notifications skipped: 1 no part number, 1 no notification date, "
-                                   "1 older than the 45-day complaint window, 1 complaint deleted on purpose before, "
-                                   "1 TAFE details not read yet, 1 could not be saved (error).")
-    assert "The 1 older one(s) are retained as historical notifications." in r["message"]
+    assert (r["created"], r["history"], r["skipped_other"], r["failed"]) == (3, 0, 4, 1)   # failed: apart from skips
+    assert r["skipped"] == {"no_part_number": 1, "no_date": 1, "deleted": 1, "no_details": 1}
+    assert r["message"] == ("4 notifications skipped: 1 no part number, 1 no notification date, "
+                            "1 complaint deleted on purpose before, 1 TAFE details not read yet. "
+                            "1 could not be saved (error).")
+    assert (stats["complaints_skipped"], stats["complaints_failed"], stats["complaints_considered"]) == (4, 1, 8)
     assert any("9910000008 could not be saved: ValueError: bad value" in line for line in log)
     from app.db import SessionLocal
     from app.models import Complaint
@@ -140,18 +156,17 @@ def test_existing_complaints_are_updated_or_unchanged_and_never_duplicated(step)
         assert db.query(Complaint).filter(Complaint.notification_no.in_(["9920000001", "9920000002"])).count() == 2
 
 
-def test_an_existing_complaint_is_kept_up_to_date_even_when_older_than_the_window(step):
-    """The window decides only NEW complaints: one that already exists is still updated from TAFE."""
+def test_an_old_existing_complaint_is_updated_when_tafe_changes_it(step):
     from app.db import SessionLocal
     from app.models import TafeNotification
-    old = TODAY - timedelta(days=30)
-    first, _, _ = step("t-old-existing-1", lambda db: _notification(db, "9930000001", old), ["9930000001"], days=60)
+    old = TODAY - timedelta(days=400)
+    first, _, _ = step("t-old-existing-1", lambda db: _notification(db, "9930000001", old), ["9930000001"])
     assert first["created"] == 1
     with SessionLocal() as db:
         db.query(TafeNotification).filter_by(notification_no="9930000001").one().qty = 5
         db.commit()
-    second, _, _ = step("t-old-existing-2", lambda db: None, ["9930000001"], days=10)   # now outside a 10-day window
-    assert (second["updated"], second["history"]) == (1, 0)
+    second, _, _ = step("t-old-existing-2", lambda db: None, ["9930000001"])
+    assert (second["created"], second["updated"], second["unchanged"]) == (0, 1, 0)
 
 
 def test_missing_details_are_skipped_until_read(step):
@@ -165,15 +180,17 @@ def test_missing_details_are_skipped_until_read(step):
     assert r["message"] == "1 notification skipped: 1 TAFE details not read yet."
 
 
-@pytest.mark.parametrize("days, created, history", [(10, 1, 2), (100, 2, 1), (400, 3, 0)])
-def test_the_configured_window_is_used(step, days, created, history):
+def test_an_old_tafe_complaint_days_setting_is_ignored(step, monkeypatch):
+    """A .env from before 16/12/2026 may still say TAFE_COMPLAINT_DAYS=45: it must not bring the limit back."""
+    from app.config import Settings
+    monkeypatch.setenv("TAFE_COMPLAINT_DAYS", "45")
+    assert not hasattr(Settings(), "tafe_complaint_days")
+
     def make(db):
-        for i, ago in enumerate((5, 60, 300)):   # left-overs are older than 45 days: history in any other run
-            _notification(db, f"995{days:03d}000{i}", TODAY - timedelta(days=ago))
-    r, stats, _ = step(f"t-window-{days}", make, [f"995{days:03d}000{i}" for i in range(3)], days=days)
-    assert (r["created"], r["history"], r["window_days"], stats["complaint_days"]) == (created, history, days, days)
-    if history:
-        assert f"older than the {days}-day complaint window" in r["message"]
+        for i, ago in enumerate((5, 60, 300)):
+            _notification(db, f"9950000{i}", TODAY - timedelta(days=ago))
+    r, _, _ = step("t-ignored-setting", make, [f"9950000{i}" for i in range(3)])
+    assert (r["created"], r["history"]) == (3, 0)
 
 
 # ---------------------------------------------------------------- end to end through the fake TAFE
@@ -203,9 +220,8 @@ def _row(no, day, plant, level="I"):
             "defects": [f"defect {no}"], "whys": ["why"]}
 
 
-def test_a_sync_of_old_dates_reports_why_no_complaint_was_made(admin, tafe):
-    """The run 15 case (16/12/2026): 7 notifications read correctly, all older than the window -> 0 created, and
-    now the run says so."""
+def test_a_sync_of_old_dates_creates_draft_complaints(admin, tafe):
+    """The run 15 case (16/12/2026): 7 notifications read correctly from old dates -> 7 draft complaints."""
     old = TODAY - timedelta(days=250)
     tafe.tips1 = [_row(f"996000000{i}", old, "1000" if i < 4 else "1030") for i in range(7)]
     tafe.tips2 = []
@@ -215,14 +231,22 @@ def test_a_sync_of_old_dates_reports_why_no_complaint_was_made(admin, tafe):
     tafe.tips1 = []
     assert run["status"] == "done", run.get("error")
     c = next(s for s in run["steps"] if s["kind"] == "complaints")
-    assert (c["considered"], c["created"], c["history"]) == (7, 0, 7)
-    msg = "7 notifications skipped: 7 older than the 45-day complaint window. Retained as historical notifications."
-    assert c["message"] == msg and any(msg in line for line in run["log"])
-    assert run["stats"]["history_only"] == 7 and run["stats"]["complaints_created"] == 0
+    assert (c["considered"], c["created"], c["history"], c["skipped_other"]) == (7, 7, 0, 0)
+    assert c["message"] == "" and run["stats"]["complaints_created"] == 7
+    again = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True,   # same dates again
+                                                      "date_from": old.isoformat(), "date_to": old.isoformat()},
+                       headers=H).json()
+    c2 = next(s for s in again["steps"] if s["kind"] == "complaints")
+    assert (c2["considered"], c2["created"], c2["unchanged"]) == (7, 0, 7)   # no duplicates
+    from app.db import SessionLocal
+    from app.models import Complaint
+    with SessionLocal() as db:
+        made = db.query(Complaint).filter(Complaint.notification_no.like("99600000%")).all()
+        assert len(made) == 7 and {c.status_code for c in made} == {"draft"}
 
 
 def test_a_sync_with_recent_and_old_notifications(admin, tafe):
-    recent, old = TODAY - timedelta(days=41), TODAY - timedelta(days=48)   # either side of the 45-day line
+    recent, old = TODAY - timedelta(days=41), TODAY - timedelta(days=48)   # either side of the old 45-day line
     tafe.tips1 = [_row("9970000001", recent, "1000"), _row("9970000002", recent, "1030"), _row("9970000003", old, "1000")]
     tafe.tips2 = []
     run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True,
@@ -231,6 +255,5 @@ def test_a_sync_with_recent_and_old_notifications(admin, tafe):
     tafe.tips1 = []
     assert run["status"] == "done", run.get("error")
     c = next(s for s in run["steps"] if s["kind"] == "complaints")
-    assert (c["considered"], c["created"], c["history"], c["skipped_other"]) == (3, 2, 1, 0)
-    assert c["message"] == ("1 notification skipped: 1 older than the 45-day complaint window. "
-                            "Retained as historical notifications.")
+    assert (c["considered"], c["created"], c["history"], c["skipped_other"]) == (3, 3, 0, 0)
+    assert c["message"] == ""
