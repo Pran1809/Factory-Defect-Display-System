@@ -345,7 +345,7 @@ def test_sync_now_never_starts_without_confirmation(admin, tafe):
     assert plan["days"] == 3 and plan["large"] is False and plan["plants"] == ["1000", "1030"]
     assert date.fromisoformat(plan["date_to"]) - date.fromisoformat(plan["date_from"]) == timedelta(days=2)
     r = admin.post("/api/admin/sync/start", json={}, headers=H)            # the page's default (no days typed)
-    assert r.status_code == 428 and r.json()["plan"]["days"] == 45 and r.json()["plan"]["large"] is True
+    assert r.status_code == 428 and r.json()["plan"]["days"] == 3 and r.json()["plan"]["large"] is False
     assert _run_count() == before and fake_tafe.STATE.hits == hits        # no run created, TAFE not contacted
     # the dialog's own address only describes the sync
     r = admin.post("/api/admin/sync/plan", json={"date_from": "2026-12-14", "date_to": "2026-12-14"}, headers=H)

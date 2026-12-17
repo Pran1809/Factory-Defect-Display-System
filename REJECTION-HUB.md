@@ -103,7 +103,7 @@ Everything from PPP stays the same. New:
 |---|---|---|
 | `TAFE_USER`, `TAFE_PASS` | – | **Required.** TAFE Channel sign-in. Secret: never in GitHub, chat or screenshots |
 | `TAFE_PLANTS` | `1000,1030` | Plant codes to read |
-| `TAFE_SYNC_DAYS` | `45` | Days each scheduled sync looks back |
+| `TAFE_SYNC_DAYS` | `3` | Days each scheduled sync looks back |
 | `TAFE_SYNC_TIMES` | `07:00,13:00` | India time, used by the PC scheduler |
 | `TAFE_SCHEDULER` | `true` | PC only: run the sync at those times while the server runs |
 | `TAFE_AUTO_AI` | `true` | AI tidy + category + Hindi/Tamil drafts after each sync |
