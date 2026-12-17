@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from ..db import utcnow
 from ..models import DRAFT, PUBLISHED, SINGLE, TAFE, Complaint, DefectivePart, HindiTranslation, TafeNotification, TamilTranslation
-from .lifecycle import current_for, next_complaint_code, record_event, revoke_approval_if_changed, source_hash
+from .lifecycle import (current_for, next_complaint_code, record_event, revoke_approval_if_changed, source_hash,
+                        upgrade_legacy_hashes)
 from .reference import notification_type_label, plant_label
 from .tafe.jsf import clean_lot
 
@@ -129,6 +130,7 @@ def apply_notification(db: Session, n: TafeNotification, complaint=_LOOKUP) -> t
         prev = jload(c.tafe_values, {})
         lock, conf = locked(c), conflicts(c)
         changed = []
+        upgrade_legacy_hashes(c)   # before TAFE changes any field: background-field updates keep translations valid
         for k, v in vals.items():
             if prev.get(k) == v:
                 continue
@@ -238,6 +240,7 @@ def use_tafe_value(db: Session, c: Complaint, key: str, admin_id: int) -> None:
     part = c.parts[0]
     conf = conflicts(c)
     value = conf.get(key, {}).get("tafe", vals.get(key))
+    upgrade_legacy_hashes(c)
     _set(c, part, key, value)
     lock = locked(c)
     lock.discard(key)

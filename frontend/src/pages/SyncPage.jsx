@@ -29,6 +29,8 @@ export default function SyncPage() {
   const logRef = useRef(null)
   const [ask, setAsk] = useState(null)        // the sync waiting for confirmation (dates come from the server)
   const [largeOk, setLargeOk] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
+  const [shown, setShown] = useState(null)    // the last preview (dry run): what a sync WOULD do; nothing was saved
   const stop = useRef(false)
 
   const load = useCallback(async () => {
@@ -95,6 +97,16 @@ export default function SyncPage() {
       const body = { ...json, confirmed: true, confirm_large: plan.large && largeOk }
       report(await drive(await api('/api/admin/sync/start', { method: 'POST', json: body, timeout: CALL_TIMEOUT })))
     } catch (e) { toast(e.message, 'error') } finally { unwatch(); setBusy(false); load() }
+  }
+
+  /** Dry run: TAFE is read like a sync, but nothing is saved. The dialog stays open so Start is one click away. */
+  const runPreview = async () => {
+    const { json, plan } = ask
+    setPreviewing(true)
+    try {
+      const body = { ...json, confirmed: true, confirm_large: plan.large && largeOk }
+      setShown(await api('/api/admin/sync/preview', { method: 'POST', json: body, timeout: CALL_TIMEOUT }))
+    } catch (e) { toast(e.message, 'error') } finally { setPreviewing(false) }
   }
 
   const resume = async (run) => {
@@ -168,7 +180,10 @@ export default function SyncPage() {
       <Modal open={!!ask} onClose={() => setAsk(null)} title="Start a TAFE sync?" closeOnBackdrop={false}
         footer={<>
           <button className="btn" data-autofocus onClick={() => setAsk(null)}>Cancel</button>
-          <button className="btn btn-primary" disabled={ask?.plan.large && !largeOk} onClick={start}>Start sync</button>
+          <button className="btn" disabled={previewing || (ask?.plan.large && !largeOk)} onClick={runPreview}>
+            {previewing ? 'Previewing… (reading TAFE)' : 'Preview (no changes)'}
+          </button>
+          <button className="btn btn-primary" disabled={previewing || (ask?.plan.large && !largeOk)} onClick={start}>Start sync</button>
         </>}>
         {ask && <>
           <p>This reads TAFE Channel (read-only) for <strong>{ask.plan.days} day{ask.plan.days === 1 ? '' : 's'}</strong>:{' '}
@@ -176,12 +191,15 @@ export default function SyncPage() {
           <p className="muted">Plants {ask.plan.plants.join(', ')}: TIPS I, TIPS II and response times. New notifications become draft complaints; nothing is published.</p>
           {ask.plan.large && (
             <div className="callout callout-amber">
-              <p>This is longer than {ask.plan.large_days} days, so it can take a long time and many TAFE requests.</p>
-              <label><input type="checkbox" checked={largeOk} onChange={(e) => setLargeOk(e.target.checked)} /> Yes, read all {ask.plan.days} days</label>
+              <p>Please confirm this range: {(ask.plan.reasons || [`it is longer than ${ask.plan.large_days} days`]).join('; ')}.</p>
+              <label><input type="checkbox" checked={largeOk} onChange={(e) => setLargeOk(e.target.checked)} /> Yes, read all {ask.plan.days} days{ask.plan.old ? ' from that date' : ''}</label>
             </div>
           )}
+          <p className="muted small">Preview reads TAFE the same way but saves nothing: it lists what the sync would create, update, leave unchanged or skip.</p>
         </>}
       </Modal>
+
+      {shown && <PreviewCard preview={shown} onClose={() => setShown(null)} />}
 
       {live && <RunCard run={live} live />}
 
@@ -317,6 +335,58 @@ function ComplaintOutcome({ step }) {
       </table>
       {step.message && <p className="muted small">{step.message}{oldHistory ? ` (This run used the old ${step.window_days}-day rule; sync these dates again to make complaints for them.)` : ''}</p>}
     </div>
+  )
+}
+
+const OUTCOME_LABEL = { create: 'Would create', update: 'Would update', unchanged: 'Unchanged', skipped: 'Skipped' }
+const OUTCOME_TONE = { create: 'pass', update: 'amber', unchanged: 'neutral', skipped: 'reject' }
+
+/** The answer of a preview (dry run). Nothing in it was saved. */
+function PreviewCard({ preview: p, onClose }) {
+  const c = p.counts || {}
+  const reasons = Object.entries(p.skipped_reasons || {})
+  return (
+    <section className="panel run-card" aria-label="Sync preview">
+      <div className="panel-title-row">
+        <h2>Preview: {fmtDay(p.date_from)}{p.date_to !== p.date_from ? ` – ${fmtDay(p.date_to)}` : ''}</h2>
+        <button className="btn btn-sm" onClick={onClose}>Close preview</button>
+      </div>
+      <p className="callout callout-amber">Preview only: nothing was saved. No complaint, notification or sync record was created or changed.</p>
+      {p.error && <div className="callout callout-reject">{p.error}</div>}
+      <div className="table-wrap">
+        <table className="table">
+          <thead><tr><th>Notifications</th><th>Would create</th><th>Would update</th><th>Unchanged</th><th>Skipped</th></tr></thead>
+          <tbody><tr>
+            <td data-label="Notifications">{p.notifications_total}</td><td data-label="Would create">{c.create || 0}</td>
+            <td data-label="Would update">{c.update || 0}</td><td data-label="Unchanged">{c.unchanged || 0}</td><td data-label="Skipped">{c.skipped || 0}</td>
+          </tr></tbody>
+        </table>
+      </div>
+      <p className="muted small">
+        {(p.searches || []).length} TAFE search(es){p.duplicates ? `, ${p.duplicates} duplicate row(s) shown by TAFE (counted once)` : ''}; details read for {p.details_read}{p.details_failed ? `, ${p.details_failed} could not be read` : ''}; {p.requests} requests to TAFE.
+        {reasons.length > 0 && ` Skipped: ${reasons.map(([r, n]) => `${n} ${r}`).join(', ')}.`}
+      </p>
+      {(p.notifications || []).length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Notification</th><th>Date</th><th>Plant</th><th>Part number</th><th>Result</th><th>Details</th></tr></thead>
+            <tbody>
+              {p.notifications.map((n) => (
+                <tr key={n.notification_no}>
+                  <td data-label="Notification">{n.notification_no}{n.tips_level ? ` (TIPS ${n.tips_level})` : ''}</td>
+                  <td data-label="Date" className="small">{fmtDay(n.date)}</td>
+                  <td data-label="Plant">{n.plant || '–'}</td>
+                  <td data-label="Part number">{n.part_number || '–'}</td>
+                  <td data-label="Result"><span className={`pill pill-${OUTCOME_TONE[n.outcome] || 'neutral'}`}>{OUTCOME_LABEL[n.outcome] || n.outcome}</span></td>
+                  <td data-label="Details" className="small">{n.reason || (n.changes || []).join(', ') || n.complaint || ''}{n.kept_by_admin ? ` (kept: ${n.kept_by_admin.join(', ')})` : ''}{n.listed_now ? '' : ' (stored, not listed by TAFE now)'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {p.notifications_total > (p.notifications || []).length && <p className="muted small">Showing the first {p.notifications.length} of {p.notifications_total}.</p>}
+    </section>
   )
 }
 

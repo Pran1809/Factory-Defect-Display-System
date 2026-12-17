@@ -121,14 +121,15 @@ def test_existing_complaints_survive_the_upgrade(scratch):
     from sqlalchemy.orm import Session, selectinload
     from app.models import Complaint, DefectivePart
     from app.serializers import complaint_detail, display_json
-    from app.services.lifecycle import source_hash
+    from app.services.lifecycle import hash_matches, legacy_source_hash
     with Session(scratch) as s:
         cs = s.query(Complaint).options(selectinload(Complaint.parts).selectinload(DefectivePart.translations),
                                         selectinload(Complaint.parts).selectinload(DefectivePart.hindi_translations),
                                         selectinload(Complaint.media)).order_by(Complaint.id).all()
         for c, legacy_row in zip(cs, legacy):
             p = c.parts[0]
-            assert p.translations[0].source_hash == source_hash(c, p) == old_hash(legacy_row)
+            assert p.translations[0].source_hash == legacy_source_hash(c, p) == old_hash(legacy_row)
+            assert hash_matches(p.translations[0].source_hash, c, p)   # still accepted by the current code
         d = complaint_detail(cs[0])
         assert d["parts"][0]["translation_state"] == "approved" and d["parts"][0]["hindi_translation_state"] == "draft"
         assert d["legacy"]["part_name"] == "Bracket" and d["legacy"]["product_id"] == "BR-1" and d["plant"] is None

@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 
 from ...config import get_settings, on_vercel
-from .jsf import SessionExpired, TafeError, TafePageError, clean, has_login_form, looks_expired, redact, soup
+from .jsf import SessionExpired, TafeError, TafePageError, clean, has_login_form, looks_expired, sanitize_debug, soup
 
 log = logging.getLogger("tafe")
 
@@ -151,7 +151,8 @@ class TafeClient:
 
     # ------------------------------------------------------------ debugging
     def debug(self, name: str, text: str) -> None:
-        """PC only: keep an odd TAFE reply (tokens removed) so the reader can be fixed."""
+        """PC only, and only when TAFE_DEBUG_DIR is set: keep the LAYOUT of an odd TAFE reply (no texts, values,
+        links or tokens - see sanitize_debug) so the reader can be fixed."""
         s = get_settings()
         if on_vercel() or not s.tafe_debug_dir:
             return
@@ -159,9 +160,9 @@ class TafeClient:
             folder = s.path(s.tafe_debug_dir)
             folder.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            (Path(folder) / f"{stamp}-{name}.html").write_text(redact(text), encoding="utf-8")
+            (Path(folder) / f"{stamp}-{name}.html").write_text(sanitize_debug(text), encoding="utf-8")
             files = sorted(Path(folder).glob("*.html"))
-            for old in files[:-60]:   # keep the last 60
+            for old in files[:-20]:   # keep the last 20
                 old.unlink(missing_ok=True)
         except OSError:
             pass

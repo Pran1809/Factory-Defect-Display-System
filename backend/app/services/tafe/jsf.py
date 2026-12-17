@@ -315,6 +315,29 @@ def clean_lot(value) -> str | None:
     return None if not v or not v.strip("0") or v in ("-", "NA") else v
 
 
+KEEP_ATTRS = ("id", "class", "name", "type", "role")   # layout attributes kept in a saved diagnostic page
+
+
+def sanitize_debug(html: str, limit: int = 300_000) -> str:
+    """A diagnostic copy of a TAFE page that keeps only its LAYOUT: tag names and the id / class / name / type /
+    role attributes. Every text, input value, link, form address, script, style and comment is removed (texts are
+    replaced by their length), so no company, part, person or session data is saved."""
+    from bs4 import Comment
+    s = soup(html or "")
+    for t in s(["script", "style", "noscript", "iframe", "object", "embed"]):
+        t.decompose()
+    for c in s.find_all(string=lambda x: isinstance(x, Comment)):
+        c.extract()
+    for tag in s.find_all(True):
+        tag.attrs = {k: v for k, v in tag.attrs.items() if k in KEEP_ATTRS}
+    for node in s.find_all(string=True):
+        text = str(node).strip()
+        if text:
+            node.replace_with(f"[{len(text)} chars]")
+    out = str(s)
+    return out[:limit] + ("\n<!-- cut: page longer than the limit -->" if len(out) > limit else "")
+
+
 def redact(html: str) -> str:
     """Remove token values before a page is saved for debugging."""
     html = re.sub(r"(javax\.faces\.ViewState[^>]*?value=)\"[^\"]*\"", r'\1"<redacted>"', html or "")

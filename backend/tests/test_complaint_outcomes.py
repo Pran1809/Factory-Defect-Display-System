@@ -52,6 +52,10 @@ def step(admin):
             db.commit()
             stats = {}
             result = tafe_sync._unit_complaints(db, run, stats, lines.append)
+            # only this step of the synthetic run is tested: close the run, or it would count as a manual sync
+            # still in progress (busy_run) and block every later sync for STALE_MINUTES
+            run.status = "done"
+            db.commit()
         return result, stats, lines
     yield run_step
 

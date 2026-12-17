@@ -4,7 +4,12 @@
 Usage (from the project folder, with the project's Python):
   backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py                       -> the last TAFE_SYNC_DAYS days
   backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py --days 90
-  backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py --from 01/01/2023 --to 31/12/2026
+  backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py --from 01/01/2023 --to 31/12/2026 --confirm-large
+  backend\\.venv\\Scripts\\python.exe scripts\\tafe_sync.py --from 15/12/2026 --to 15/12/2026 --preview
+
+--preview: a dry run. Signs in, searches and reads details like a sync, then prints what the sync WOULD create /
+update / leave unchanged / skip. Nothing is saved to the database.
+--confirm-large: needed for more than 31 days or a start date more than 400 days ago (the Sync page asks the same).
 
 It reads TAFE_USER / TAFE_PASS and DATABASE_URL from backend\\.env. READ-ONLY on TAFE: it only signs in and searches.
 Every notification read becomes a draft complaint, whatever its date (nothing is published).
@@ -20,7 +25,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from app.config import get_settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from app.services.tafe_sync import SyncBusy, execute, run_json, start_manual  # noqa: E402
+from app.services.tafe_sync import RangeError, SyncBusy, check_range, execute, preview, run_json, start_manual  # noqa: E402
 
 
 def day(text: str) -> date:
@@ -32,6 +37,8 @@ def main() -> int:
     ap.add_argument("--days", type=int, help="look back this many days (default TAFE_SYNC_DAYS)")
     ap.add_argument("--from", dest="date_from", type=day, help="start date dd/mm/yyyy")
     ap.add_argument("--to", dest="date_to", type=day, help="end date dd/mm/yyyy (default today)")
+    ap.add_argument("--preview", action="store_true", help="dry run: show what a sync would do, save nothing")
+    ap.add_argument("--confirm-large", action="store_true", help="confirm a long range or an old start date")
     a = ap.parse_args()
     s = get_settings()
     if not s.tafe_configured:
@@ -39,6 +46,25 @@ def main() -> int:
         return 2
     to = a.date_to or date.today()
     frm = a.date_from or to - timedelta(days=(a.days or s.tafe_sync_days) - 1)
+    try:
+        r = check_range(frm, to)
+    except RangeError as e:
+        print(e)
+        return 2
+    if r["large"] and not a.confirm_large:
+        print("Confirm this range with --confirm-large: " + "; ".join(r["reasons"]) + ".")
+        return 2
+    if a.preview:
+        with SessionLocal() as db:
+            p = preview(db, frm, to, budget=None)
+        for line in p["log"]:
+            print(line)
+        for n in p["notifications"]:
+            extra = n.get("reason") or ", ".join(n.get("changes") or []) or n.get("complaint") or ""
+            print(f"  {n['notification_no']}  {n['date'] or '-':10}  {n['plant'] or '-':5} {n['outcome']:9} {extra}")
+        print(f"\nPreview {frm:%d/%m/%Y} to {to:%d/%m/%Y}: {p['counts']}  skipped: {p['skipped_reasons']}"
+              f"  (nothing was saved){'  ERROR: ' + p['error'] if p['error'] else ''}")
+        return 0 if p["complete"] else 1
     with SessionLocal() as db:
         try:
             run = start_manual(db, frm, to, None, trigger="cli")

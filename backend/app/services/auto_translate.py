@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..db import utcnow
 from ..models import Complaint, DefectivePart, HindiTranslation, TamilTranslation
-from .lifecycle import current_for, part_label, record_event, source_hash, text_of
+from .lifecycle import current_for, hash_matches, part_label, record_event, source_hash, text_of
 from .translation_settings import auto_approve, auto_generate
 from .translator import HINDI_CHARS, TAMIL_CHARS, TranslationError, ai_status, is_length_warning, translate_part
 
@@ -85,7 +85,7 @@ def _errors(part: DefectivePart) -> dict:
 def error_for(c: Complaint, part: DefectivePart, lang: str) -> dict | None:
     """The last failed attempt for the CURRENT English, if any."""
     e = _errors(part).get(lang)
-    return e if e and e.get("hash") == source_hash(c, part) else None
+    return e if e and hash_matches(e.get("hash"), c, part) else None
 
 
 def _set_error(c: Complaint, part: DefectivePart, lang: str, error: TranslationError | None) -> None:
@@ -114,7 +114,7 @@ def status(c: Complaint, part: DefectivePart, lang: str) -> dict:
     if not cur or not text_of(cur).strip():
         out["status"] = "failed" if err else "pending"
         return out
-    if cur.source_hash != source_hash(c, part):
+    if not hash_matches(cur.source_hash, c, part):
         out["status"] = "needs_review"
         out["problems"] = ["The English changed after this translation was written."]
         return out
@@ -133,7 +133,7 @@ def needs_translation(c: Complaint, part: DefectivePart, lang: str) -> bool:
     if not (part.description or "").strip() or part.description.startswith("[Waiting"):
         return False
     cur = current_for(part, lang)
-    if cur and cur.source_hash == source_hash(c, part):
+    if cur and hash_matches(cur.source_hash, c, part):
         return False
     if is_protected(cur):
         return False

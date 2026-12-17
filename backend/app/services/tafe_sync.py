@@ -19,16 +19,16 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import event, inspect as sa_inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
 from ..db import utcnow
-from ..models import PUBLISHED, TAFE, Complaint, SyncRun, TafeNotification
+from ..models import PUBLISHED, TAFE, AppSetting, Complaint, SyncRun, TafeNotification
 from .tafe.client import OutOfTime, TafeClient, TafeLoginError
 from .tafe.jsf import SessionExpired, TafeError, clean_lot, norm_notification, parse_date, parse_int
-from .tafe_complaints import ai_process, apply_notification, jdump, jload, needs_ai, unchanged
+from .tafe_complaints import LABELS, ai_process, apply_notification, jdump, jload, locked, needs_ai, unchanged, values_from
 
 log = logging.getLogger("tafe_sync")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -40,11 +40,49 @@ UNIT_TRIES = max(1, int(os.environ.get("TAFE_UNIT_TRIES", "2")))   # tries per f
 SESSION_KEEP_SECONDS = 600  # an unfinished run keeps its signed-in TAFE session this long for its next call
 PROGRESS_SECONDS = 2.0      # the live progress is saved at most this often while details are read
 RETRYABLE = ("failed", "incomplete")
+# Date checks for manual syncs and previews (scheduled runs always read yesterday only)
+LARGE_SYNC_DAYS = 31              # a longer range needs a second, explicit confirmation
+OLD_SYNC_DAYS = 400               # so does a start date further back than this (an old backfill)
+MAX_SYNC_DAYS = 1200              # never more in one run
+MIN_SYNC_DATE = date(2010, 1, 1)  # earlier dates are refused as typing mistakes
+MAX_FUTURE_YEARS = 5              # an end date later than 31/12 of this year + 5 is refused as a typing mistake
+                                  # (a near-future date is harmless: TAFE simply has no notifications for it)
+LOCK_KEY = "tafe_sync_start_lock"  # app_settings row locked while a manual sync is started (no two at once)
+PREVIEW_ITEMS = 1000              # at most this many notifications are listed in a preview answer
 PLANT_NAMES = {"1000": "Madurai K Patti", "1030": "Doddaballapur"}
 
 
 class SyncBusy(Exception):
     pass
+
+
+class RangeError(ValueError):
+    """The dates of a manual sync / preview are invalid (shown to the person as it is)."""
+
+
+def check_range(date_from: date, date_to: date, today: date | None = None) -> dict:
+    """Check the dates of a manual sync or preview. Raises RangeError for impossible / mistyped dates; returns what
+    needs the extra confirmation: a long range (> LARGE_SYNC_DAYS) or an old start (> OLD_SYNC_DAYS ago).
+    Real historical backfills stay possible: they only need that explicit confirmation."""
+    today = today or now_ist().date()
+    if date_from > date_to:
+        raise RangeError("The start date is after the end date.")
+    if date_from < MIN_SYNC_DATE:
+        raise RangeError(f"The start date {date_from.strftime('%d/%m/%Y')} is before {MIN_SYNC_DATE.strftime('%d/%m/%Y')}."
+                         " Check the year.")
+    if date_to > date(today.year + MAX_FUTURE_YEARS, 12, 31):
+        raise RangeError(f"The end date {date_to.strftime('%d/%m/%Y')} is too far in the future. Check the year.")
+    days = (date_to - date_from).days + 1
+    if days > MAX_SYNC_DAYS:
+        raise RangeError(f"{days} days is more than one sync may read ({MAX_SYNC_DAYS} days). Split it into parts.")
+    large, old = days > LARGE_SYNC_DAYS, (today - date_from).days > OLD_SYNC_DAYS
+    reasons = []
+    if large:
+        reasons.append(f"it reads {days} days (more than {LARGE_SYNC_DAYS}), which takes a long time and many TAFE requests")
+    if old:
+        reasons.append(f"it starts on {date_from.strftime('%d/%m/%Y')}, more than {OLD_SYNC_DAYS} days ago "
+                       "(every notification found becomes a draft complaint)")
+    return {"days": days, "large": large or old, "long": large, "old": old, "reasons": reasons}
 
 
 def now_ist() -> datetime:
@@ -145,11 +183,30 @@ def create_run(db: Session, key: str, trigger: str, date_from: date, date_to: da
     return run
 
 
-def busy_run(db: Session) -> SyncRun | None:
-    """A run that is working right now (fresh heartbeat)."""
+def busy_run(db: Session, exclude: int | None = None) -> SyncRun | None:
+    """A run that is working right now (fresh heartbeat): running, or a manual run between two of its calls
+    (status partial, the Sync page continues it), so a second manual sync can never overlap it."""
     limit = utcnow() - timedelta(minutes=STALE_MINUTES)
-    return db.execute(select(SyncRun).where(SyncRun.status == "running", SyncRun.heartbeat_at > limit)
-                      .order_by(SyncRun.id.desc()).limit(1)).scalar_one_or_none()
+    q = select(SyncRun).where(SyncRun.heartbeat_at > limit,
+                              (SyncRun.status == "running") | ((SyncRun.status == "partial") & (SyncRun.trigger != "schedule")))
+    if exclude is not None:
+        q = q.where(SyncRun.id != exclude)
+    return db.execute(q.order_by(SyncRun.id.desc()).limit(1)).scalar_one_or_none()
+
+
+def _lock_starts(db: Session) -> None:
+    """Row lock (SELECT ... FOR UPDATE on one app_settings row) held until the caller commits: two requests that
+    start a sync at the same moment are handled one after the other, so the second sees the first one's run.
+    The lock is the FIRST statement of a new transaction: with MySQL's REPEATABLE READ, a read made earlier in the
+    same transaction would otherwise hide the run the other request has just created."""
+    if db.get(AppSetting, LOCK_KEY) is None:
+        try:
+            db.add(AppSetting(key=LOCK_KEY, value="row locked while a TAFE sync is being started"))
+            db.commit()
+        except IntegrityError:
+            db.rollback()   # created by a concurrent request
+    db.commit()             # end any earlier transaction: the next statement starts a fresh one
+    db.execute(select(AppSetting).where(AppSetting.key == LOCK_KEY).with_for_update()).scalar_one()
 
 
 def claim(db: Session, run_id: int) -> SyncRun:
@@ -164,12 +221,21 @@ def claim(db: Session, run_id: int) -> SyncRun:
 
 
 def start_manual(db: Session, date_from: date, date_to: date, admin_id: int | None, trigger: str = "manual") -> SyncRun:
+    """Create a manual run. The check "is a sync running?" and the creation happen under one row lock, so two
+    simultaneous requests can never both start one."""
     s = get_settings()
-    if busy_run(db):
-        raise SyncBusy("A TAFE sync is already running. Wait for it to finish.")
-    key = f"{trigger}-{datetime.now(IST).strftime('%Y%m%d-%H%M%S-%f')}"
-    run = create_run(db, key, trigger, date_from, date_to, s.tafe_plant_list, admin_id)
-    db.commit()
+    _lock_starts(db)
+    try:
+        other = busy_run(db)
+        if other:
+            raise SyncBusy(f"A TAFE sync is already running (started {other.started_at:%d/%m %H:%M} UTC). "
+                           "Wait for it to finish, or continue it from Recent syncs.")
+        key = f"{trigger}-{datetime.now(IST).strftime('%Y%m%d-%H%M%S-%f')}"
+        run = create_run(db, key, trigger, date_from, date_to, s.tafe_plant_list, admin_id)
+        db.commit()   # releases the lock
+    except BaseException:
+        db.rollback()
+        raise
     return run
 
 
@@ -428,6 +494,13 @@ def _store_row(db: Session, level: str, row, stats, n: TafeNotification | None) 
         db.add(n)
         stats["new_notifications"] = stats.get("new_notifications", 0) + 1
     old_status = n.status
+    _apply_row(n, level, c)
+    n.last_seen_at = utcnow()
+    return n, _needs_details(n, new, old_status)
+
+
+def _apply_row(n: TafeNotification, level: str, c: dict) -> None:
+    """Copy one TAFE list row onto a notification (a stored one in a sync, an unsaved copy in a preview)."""
     n.tips_level = level
     n.notification_type = (c.get("notification_type") or n.notification_type or "")[:8] or None
     n.notification_date = parse_date(c.get("notification_date")) or n.notification_date
@@ -440,14 +513,15 @@ def _store_row(db: Session, level: str, row, stats, n: TafeNotification | None) 
     n.lot_no = clean_lot(c.get("lot_no")) or n.lot_no
     n.rejection_type = c.get("rejection_type") or n.rejection_type
     n.status = c.get("status") or None
-    n.last_seen_at = utcnow()
+
+
+def _needs_details(n: TafeNotification, new: bool, old_status: str | None) -> bool:
     s = get_settings()
     stale = n.details_fetched_at is None or (
         n.details_fetched_at < utcnow() - timedelta(days=s.tafe_details_refresh_days)
         and "close" not in (n.status or "").lower())
     no_text = not jload(n.defect_texts, [])   # e.g. an earlier read failed: always try again
-    needs = new or stale or no_text or (old_status or "") != (n.status or "")
-    return n, needs
+    return new or stale or no_text or (old_status or "") != (n.status or "")
 
 
 def _unit_tips(db, client, lists, u, stats, note, progress, seen: set, i: int | None = None,
@@ -872,3 +946,192 @@ def run_json(run: SyncRun) -> dict:
         "heartbeat_at": run.heartbeat_at.isoformat(timespec="seconds") + "Z",
         "finished_at": run.finished_at.isoformat(timespec="seconds") + "Z" if run.finished_at else None,
     }
+
+
+# ---------------------------------------------------------------- preview (dry run)
+
+class PreviewWrite(RuntimeError):
+    """Raised if anything tried to write to the database during a preview (never expected)."""
+
+
+def _unsaved_copy(n: TafeNotification | None, number: str) -> TafeNotification:
+    """A copy of a stored notification that is NOT part of any database session (a preview changes it freely)."""
+    t = TafeNotification(notification_no=number)
+    if n is not None:
+        for attr in sa_inspect(TafeNotification).column_attrs:
+            setattr(t, attr.key, getattr(n, attr.key))
+    return t
+
+
+def _preview_outcome(db: Session, t: TafeNotification) -> dict:
+    """What the complaint step of a real sync would do with this notification (read-only)."""
+    c = db.get(Complaint, t.complaint_id) if t.complaint_id else None
+    if c is None:
+        c = db.execute(select(Complaint).where(Complaint.notification_no == t.notification_no)).scalar_one_or_none()
+    if c is None:
+        reason = skip_reason(t)
+        if reason:
+            return {"outcome": "skipped", "reason": SKIP_REASONS[reason]}
+        return {"outcome": "create"}
+    t.complaint_id = c.id
+    if unchanged(c, t):
+        return {"outcome": "unchanged", "complaint": c.complaint_code}
+    prev, lock = jload(c.tafe_values, {}), locked(c)
+    changed = [k for k, v in values_from(t).items() if prev.get(k) != v]
+    out = {"outcome": "update" if changed or c.tafe_status != t.status else "unchanged", "complaint": c.complaint_code,
+           "changes": [LABELS.get(k, k) for k in changed if k not in lock]}
+    kept = [LABELS.get(k, k) for k in changed if k in lock]
+    if kept:
+        out["kept_by_admin"] = kept   # an admin edited these fields: the sync records a conflict, it does not overwrite
+    return out
+
+
+def preview(db: Session, date_from: date, date_to: date, plants: list[str] | None = None,
+            budget: float | None = None) -> dict:
+    """Sign in to TAFE Channel, run the same TIPS I / II searches as a sync, read the details a sync would read,
+    and report what the sync WOULD do: create / update / unchanged / skipped (with the reason) per notification.
+
+    Nothing is written to the database: no notification, complaint, sync run or log is created or changed (a
+    database write during the preview raises PreviewWrite and is rolled back). Response times are not read (they
+    only refresh the response-day columns of stored notifications). Nothing on TAFE is changed either: like a
+    sync, only searches and "View" pages are used."""
+    from .tafe.reader import TipsList
+    s = get_settings()
+    plants = plants or s.tafe_plant_list
+    deadline = None if budget is None else time.monotonic() + budget
+    log_lines: list[str] = []
+
+    def note(msg):
+        log_lines.append(msg)
+
+    def refuse_writes(session, flush_context, instances):
+        if session.new or session.dirty or session.deleted:
+            raise PreviewWrite("a preview must not change the database")
+
+    event.listen(db, "before_flush", refuse_writes)
+    client = TafeClient(deadline, note)
+    lists: dict = {}
+    found: dict[str, TafeNotification] = {}
+    order: list[str] = []
+    listed: set[str] = set()
+    signed_in = False
+    searches, duplicates = [], 0
+    details_read = details_failed = 0
+    complete, error = True, None
+    items, counts, reasons = [], {"create": 0, "update": 0, "unchanged": 0, "skipped": 0}, {}
+    try:
+        client.login()
+        signed_in = True
+        for u in [u for u in plan(date_from, date_to, plants) if u["kind"] == "tips"]:
+            label = unit_label(u)
+            if deadline is not None and deadline - time.monotonic() < 30:
+                complete, error = False, "stopped early: the time limit was reached (use a shorter range)"
+                break
+            level = u["level"]
+            entry = {"search": label, "found": 0}
+            search = None
+            for attempt in (1, 2):
+                try:
+                    lst = lists.get(level) or lists.setdefault(level, TipsList(client, level))
+                    search = lst.run_search(date.fromisoformat(u["from"]), date.fromisoformat(u["to"]), u["plant"])
+                    break
+                except SessionExpired:
+                    lists.clear()
+                    if attempt == 2:
+                        raise
+                    note("TAFE session expired, signing in again")
+                    client.login()
+                except TafeError as e:
+                    lists.pop(level, None)
+                    if attempt == 2:
+                        entry["error"] = str(e)[:300]
+                        note(f"{label}: FAILED - {e}")
+            if search is None:
+                searches.append(entry)
+                continue
+            entry["found"], entry["duplicates"] = len(search.rows), search.duplicates
+            duplicates += search.duplicates
+            stored = {}
+            nos = [r.notification_no for r in search.rows]
+            for part in _chunks(nos):
+                stored.update({n.notification_no: n for n in db.execute(
+                    select(TafeNotification).where(TafeNotification.notification_no.in_(part))).scalars()})
+            pending = []
+            for row in search.rows:
+                no = row.notification_no
+                listed.add(no)
+                if no in found:           # already listed by another search of this preview
+                    entry["repeats"] = entry.get("repeats", 0) + 1
+                    continue
+                n = stored.get(no)
+                t = _unsaved_copy(n, no)
+                old_status = t.status
+                _apply_row(t, level, row.cells)
+                found[no] = t
+                order.append(no)
+                if _needs_details(t, n is None, old_status):
+                    pending.append((row, t))
+            for row, t in pending:
+                if deadline is not None and deadline - time.monotonic() < 20:
+                    complete, error = False, "stopped early: the time limit was reached (use a shorter range)"
+                    break
+                try:
+                    d = lst.details(row)
+                except SessionExpired:
+                    raise
+                except TafeError as e:
+                    t.details_error = str(e)[:300]
+                    details_failed += 1
+                    continue
+                defects = [x for x in (d.get("defects") or []) if x]
+                if not defects:
+                    t.details_error, t.defect_texts = NO_DEFECT_TEXT, None
+                    details_failed += 1
+                    continue
+                t.defect_texts, t.details_error = jdump(defects), None
+                if t.qty is None:
+                    t.qty = parse_int(d.get("received_qty") or d.get("lot_size"))
+                details_read += 1
+            entry["details_needed"] = len(pending)
+            searches.append(entry)
+            note(f"{label}: {entry['found']} notification(s) found, {len(pending)} need details")
+            if not complete:
+                break
+        # stored notifications of these dates that TAFE did not list now are still part of a sync's complaint step
+        for n in db.execute(select(TafeNotification).where(
+                TafeNotification.notification_date.between(date_from, date_to))).scalars():
+            if n.notification_no not in found and (not n.plant or n.plant in plants):
+                found[n.notification_no] = _unsaved_copy(n, n.notification_no)
+                order.append(n.notification_no)
+        for no in order:
+            t = found[no]
+            o = _preview_outcome(db, t)
+            counts[o["outcome"]] += 1
+            if o["outcome"] == "skipped":
+                reasons[o["reason"]] = reasons.get(o["reason"], 0) + 1
+            items.append({"notification_no": no, "tips_level": t.tips_level, "plant": t.plant,
+                          "date": t.notification_date.isoformat() if t.notification_date else None,
+                          "part_number": t.part_number, "listed_now": no in listed, **o})
+        if db.new or db.dirty or db.deleted:   # sessions here do not flush by themselves: refuse pending changes too
+            raise PreviewWrite("a preview must not change the database")
+    except TafeLoginError as e:
+        complete, error = False, str(e)
+    except OutOfTime:
+        complete, error = False, "stopped early: the time limit was reached (use a shorter range)"
+    except TafeError as e:          # e.g. the session expired twice: no partial answer is presented as complete
+        complete, error = False, f"TAFE problem: {e}"
+        items, counts, reasons = [], {"create": 0, "update": 0, "unchanged": 0, "skipped": 0}, {}
+    finally:
+        event.remove(db, "before_flush", refuse_writes)
+        db.rollback()          # nothing was written; this only ends the read transaction
+        client.close()
+    failed_searches = [x for x in searches if x.get("error")]
+    if failed_searches and complete:
+        error = f"{len(failed_searches)} of {len(searches)} TAFE searches failed; their notifications are not in this preview."
+    return {"preview": True, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "plants": plants,
+            "complete": complete and not failed_searches, "error": error,
+            "login_failed": not signed_in,
+            "counts": counts, "skipped_reasons": reasons, "notifications_total": len(items),
+            "notifications": items[:PREVIEW_ITEMS], "searches": searches, "duplicates": duplicates,
+            "details_read": details_read, "details_failed": details_failed, "requests": client.requests,
+            "log": log_lines, "saved": "nothing (preview only)"}

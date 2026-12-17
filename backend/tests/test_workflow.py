@@ -351,10 +351,11 @@ def test_part_number_and_plant_are_sent_to_claude_unchanged(admin, fake_anthropi
 
 
 def test_translation_hash_is_compatible_with_earlier_versions():
-    """Approvals made before parts existed must stay valid: same values, same order, same trailing rule."""
+    """Approvals made before parts existed must stay valid: the legacy fingerprint keeps the same values, order and
+    trailing rule, and a stored legacy fingerprint is still accepted (hash_matches)."""
     import hashlib
     from types import SimpleNamespace as NS
-    from app.services.lifecycle import source_hash
+    from app.services.lifecycle import hash_matches, legacy_source_hash, source_hash
 
     def old(vals):  # the pre-parts formula
         vals = [str(v or "").strip() for v in vals]
@@ -369,7 +370,8 @@ def test_translation_hash_is_compatible_with_earlier_versions():
                material="mat", quantity_supplied=100, machine_number=machine)
         p = NS(description="text", defect_category="Burr", quantity_rejected=qty, part_number=part_no)
         legacy = ["text", "req", "pn", "PID", "D", "B", "mat", "Burr", 100, qty, machine, part_no]
-        assert source_hash(c, p) == old(legacy), (machine, part_no, qty)
+        assert legacy_source_hash(c, p) == old(legacy), (machine, part_no, qty)
+        assert hash_matches(old(legacy), c, p) and hash_matches(source_hash(c, p), c, p)
     # the plant does not change it (renaming a plant must not withdraw approvals)
     c = NS(customer_requirements=None, part_name=None, part_number=None, drawing_number=None, batch_number=None,
            material=None, quantity_supplied=None, machine_number=None, plant="A")
@@ -377,7 +379,9 @@ def test_translation_hash_is_compatible_with_earlier_versions():
     h = source_hash(c, p)
     c.plant = "B"
     assert source_hash(c, p) == h
-    p.part_number = "NEW"
+    p.part_number = "NEW"                    # background only: not part of the translated text (16/12/2026)
+    assert source_hash(c, p) == h
+    p.description = "y"                      # the translated text itself
     assert source_hash(c, p) != h
 
 

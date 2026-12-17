@@ -105,7 +105,8 @@ Everything from PPP stays the same. New:
 | `TAFE_PLANTS` | `1000,1030` | Plant codes to read |
 | `TAFE_SYNC_DAYS` | `3` | Days each scheduled sync looks back |
 | `TAFE_SYNC_TIMES` | `07:00,13:00` | India time, used by the PC scheduler |
-| `TAFE_SCHEDULER` | `true` | PC only: run the sync at those times while the server runs |
+| `TAFE_SCHEDULER` | `false` | PC only: run the sync at those times while the server runs. Off unless set to `true` (opt-in) |
+| `TAFE_DEBUG_DIR` | *(empty: off)* | PC only: folder where unexpected TAFE pages are kept as layout only (no text, values or tokens) |
 | `TAFE_AUTO_AI` | `true` | AI tidy + category + Hindi/Tamil drafts after each sync |
 | `CRON_SECRET` | – | **Needed on Vercel for the daily schedule.** Long random value; Vercel Cron sends it, other callers are refused. While it is not set, every scheduled call is refused (so nothing syncs by itself) |
 | `TAFE_URL`, `TAFE_COMPANY`, `TAFE_VENDOR` | TAFE defaults | Only if TAFE changes them |

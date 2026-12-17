@@ -15,10 +15,14 @@ from ..models import (
 
 log = logging.getLogger("lifecycle")
 
-# What a part's translation is built from. The order and the values are the same as before parts existed
-# (the part's own fields stand in for the old complaint-level ones), so approvals made earlier stay valid.
-# Plant is passed to Claude as context but is not part of the hash: renaming a plant must not withdraw approvals.
-HASH_ALWAYS = 10  # the first ten values are always counted; the trailing ones only when filled in
+# A translation is written from the part's description and the complaint's customer requirements; the other
+# details (plant, part number, material, quantities, category, ...) are sent to Claude only as background it must
+# not copy. So only those two texts decide whether a translation still matches its English (source_hash).
+# Translations stored before 16/12/2026 carry the older hash over many more fields (legacy_source_hash); they stay
+# valid while it still matches, and are moved to the new hash just before an edit (upgrade_legacy_hashes), so an
+# edit of a background field never makes them stale.
+HASH_VERSION = "text-v2"
+HASH_ALWAYS = 10  # legacy hash: the first ten values are always counted; the trailing ones only when filled in
 
 
 def next_complaint_code(db: Session, year: int) -> str:
@@ -37,6 +41,13 @@ def next_complaint_code(db: Session, year: int) -> str:
 
 
 def source_hash(c: Complaint, part: DefectivePart) -> str:
+    """Fingerprint of the English a translation is written from: the description and the customer requirements."""
+    values = [HASH_VERSION, str(part.description or "").strip(), str(c.customer_requirements or "").strip()]
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
+def legacy_source_hash(c: Complaint, part: DefectivePart) -> str:
+    """The fingerprint used before 16/12/2026 (also over background fields). Only read, never written."""
     values = [str(v or "").strip() for v in (
         part.description, c.customer_requirements, c.part_name, c.part_number, c.drawing_number, c.batch_number,
         c.material, part.defect_category, c.quantity_supplied, part.quantity_rejected,
@@ -62,21 +73,48 @@ def current_for(part: DefectivePart, lang: str = "ta"):
     return rows[-1] if rows else None
 
 
+def hash_matches(stored: str | None, c: Complaint, part: DefectivePart) -> bool:
+    """True when a stored fingerprint (new or legacy format) matches the part's current English."""
+    return bool(stored) and stored in (source_hash(c, part), legacy_source_hash(c, part))
+
+
+def upgrade_legacy_hashes(c: Complaint, parts=None) -> int:
+    """Call BEFORE changing a complaint or part: translations and failure records whose legacy fingerprint still
+    matches get the new one, so changing a background field (material, quantities, ...) does not make them stale.
+    Returns how many were moved. Writes nothing else."""
+    moved = 0
+    for part in (c.parts if parts is None else parts):
+        old, new = legacy_source_hash(c, part), source_hash(c, part)
+        for t in [*part.translations, *part.hindi_translations]:
+            if t.source_hash == old:
+                t.source_hash = new
+                moved += 1
+        try:
+            errs = json.loads(part.translation_errors or "{}") or {}
+        except ValueError:
+            errs = {}
+        if any(isinstance(e, dict) and e.get("hash") == old for e in errs.values()):
+            for e in errs.values():
+                if isinstance(e, dict) and e.get("hash") == old:
+                    e["hash"] = new
+            part.translation_errors = json.dumps(errs, ensure_ascii=False)
+    return moved
+
+
 def translation_state(c: Complaint, part: DefectivePart, lang: str = "ta") -> str:
     """none | draft | approved | stale (approved text no longer matches the English)."""
     t = current_for(part, lang)
     if not t or not text_of(t).strip():
         return "none"
-    if t.source_hash != source_hash(c, part):
+    if not hash_matches(t.source_hash, c, part):
         return "stale"
     return "approved" if t.is_approved else "draft"
 
 
 def approved_translation(c: Complaint, part: DefectivePart, lang: str = "ta"):
     """Latest approved text that still matches the English. This is what the TV shows."""
-    h = source_hash(c, part)
     for t in reversed(rows_of(part, lang)):
-        if t.is_approved and t.source_hash == h and text_of(t).strip():
+        if t.is_approved and hash_matches(t.source_hash, c, part) and text_of(t).strip():
             return t
     return None
 
@@ -161,7 +199,7 @@ def revoke_approval_if_changed(db: Session, c: Complaint, admin_id: int | None, 
     for part in (c.parts if parts is None else parts):
         for lang in LANGS:
             t = current_for(part, lang)
-            if t and t.is_approved and t.source_hash != source_hash(c, part):
+            if t and t.is_approved and not hash_matches(t.source_hash, c, part):
                 t.is_approved = False
                 t.revoked_at = utcnow()
                 t.revoked_reason = "English complaint details were edited"

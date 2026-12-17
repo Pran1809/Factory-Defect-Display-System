@@ -23,7 +23,7 @@ from ..services import storage
 from ..services.translator import ai_status
 from .media import direct_uploads_on
 from ..services.lifecycle import (
-    change_status, next_complaint_code, publish_blockers, record_event, revoke_approval_if_changed,
+    change_status, next_complaint_code, publish_blockers, record_event, revoke_approval_if_changed, upgrade_legacy_hashes,
 )
 from ..services.realtime import hub
 from .common import err, finish, load, load_options, touch
@@ -172,6 +172,8 @@ def update_complaint(complaint_id: int, body: ComplaintUpdate, db: Session = Dep
         err(409, "too_many_parts", "Remove the extra defective parts first. A Single-Part complaint has exactly one.",
             fields={"complaint_type": "Remove the extra parts first."})
     changed = [k for k, v in data.items() if getattr(c, k) != v]
+    if changed:
+        upgrade_legacy_hashes(c)   # before the change: a background-field edit must not make translations stale
     for k, v in data.items():
         setattr(c, k, v)
     if not changed:

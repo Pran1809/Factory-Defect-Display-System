@@ -12,7 +12,7 @@ from ..schemas import (
 from ..security import require_admin
 from ..services import storage
 from ..services.lifecycle import (
-    current_for, part_label, record_event, revoke_approval_if_changed, source_hash, text_of,
+    current_for, part_label, record_event, hash_matches, revoke_approval_if_changed, upgrade_legacy_hashes, source_hash, text_of,
 )
 from ..services.translator import HINDI_CHARS, TAMIL_CHARS, ai_status
 from ..config import get_settings
@@ -49,6 +49,8 @@ def update_part(part_id: int, body: PartUpdate, db: Session = Depends(get_db), a
     c, part = load_part(db, part_id, lock=True)
     data = body.model_dump(exclude_unset=True)
     changed = [k for k, v in data.items() if getattr(part, k) != v]
+    if changed:
+        upgrade_legacy_hashes(c, [part])   # before the change: a background-field edit must not make them stale
     for k, v in data.items():
         setattr(part, k, v)
     if not changed:
@@ -119,7 +121,7 @@ def _save_text(db: Session, c: Complaint, part: DefectivePart, text: str, admin:
     text = text.replace("\r\n", "\n").strip()
     cur = current_for(part, lang)
     h = source_hash(c, part)
-    if cur and text_of(cur) == text and cur.source_hash == h:
+    if cur and text_of(cur) == text and hash_matches(cur.source_hash, c, part):
         return cur
     source = "ai_edited" if cur and cur.source in ("ai", "ai_edited") else "manual"
     model = cur.model_name if source == "ai_edited" else None
@@ -147,7 +149,7 @@ def _approve(db: Session, c: Complaint, part: DefectivePart, t, admin: Administr
     script = HINDI_CHARS if lang == "hi" else TAMIL_CHARS
     if len(script.findall(text_of(t))) < 10:
         err(400, f"not_{name.lower()}", f"The explanation does not look like {name} text. Please check it before approving.")
-    if t.source_hash != source_hash(c, part):
+    if not hash_matches(t.source_hash, c, part):
         err(409, "stale", f"The English details changed after this {name} text was written. Review it and save again.")
     t.is_approved, t.approved_by_id, t.approved_at = True, admin.id, utcnow()
     t.revoked_at = t.revoked_reason = None
@@ -225,7 +227,6 @@ def translation_history(part_id: int, db: Session = Depends(get_db), admin=Depen
     from ..models import PublicationEvent
     c, part = load_part(db, part_id)
     names = {a.id: a.username for a in db.query(Administrator).all()}
-    h = source_hash(c, part)
     iso = lambda d: d.isoformat() + "Z" if d else None   # noqa: E731
     versions = []
     for lang in ("hi", "ta"):
@@ -236,7 +237,7 @@ def translation_history(part_id: int, db: Session = Depends(get_db), admin=Depen
                 "approved": t.is_approved, "approved_at": iso(t.approved_at),
                 "approved_by": (names.get(t.approved_by_id) or "automatic") if t.approved_at else None,
                 "revoked_at": iso(t.revoked_at), "revoked_reason": t.revoked_reason,
-                "matches_current_english": t.source_hash == h})
+                "matches_current_english": hash_matches(t.source_hash, c, part)})
     versions.sort(key=lambda v: (v["created_at"] or "", v["id"]), reverse=True)
     label = part_label(c, part)
     events = [{"action": e.action, "note": e.note, "at": iso(e.created_at), "by": names.get(e.admin_id) or "automatic"}

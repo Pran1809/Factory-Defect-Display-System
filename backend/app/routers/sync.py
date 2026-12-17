@@ -13,7 +13,8 @@ from ..db import get_db
 from ..models import SyncRun
 from ..security import require_admin
 from ..services.tafe_sync import (
-    SyncBusy, busy_run, execute, reopen_failed, run_json, scheduled_tick, start_manual, yesterday_ist,
+    LARGE_SYNC_DAYS, RangeError, SyncBusy, busy_run, check_range, execute, now_ist, preview, reopen_failed, run_json,
+    scheduled_tick, start_manual, yesterday_ist,
 )
 from ..services.translator import ai_status
 from .common import err
@@ -22,7 +23,7 @@ router = APIRouter(tags=["sync"])
 log = logging.getLogger("sync")
 
 PC_CHUNK_SECONDS = 120   # on the PC one request works this long; the page asks it to continue
-LARGE_SYNC_DAYS = 31     # a Sync now longer than this needs a second, explicit confirmation
+PREVIEW_SECONDS = 600    # a preview has no saved state to continue from, so it may work longer in one request
 
 
 def _budget() -> float:
@@ -59,13 +60,31 @@ class SyncIn(BaseModel):
 
 
 def _plan(body: SyncIn) -> tuple[date, date, dict]:
-    """The dates a Sync now with these settings would read (nothing is started)."""
+    """The dates a Sync now with these settings would read (nothing is started). Impossible or mistyped dates are
+    refused (422); a long range or an old start date needs the extra confirmation ("large")."""
     s = get_settings()
-    to = body.date_to or date.today()
+    to = body.date_to or now_ist().date()
     frm = body.date_from or to - timedelta(days=(body.days or s.tafe_sync_days) - 1)
-    n_days = (to - frm).days + 1
-    return frm, to, {"date_from": frm.isoformat(), "date_to": to.isoformat(), "days": n_days,
-                     "plants": s.tafe_plant_list, "large": n_days > LARGE_SYNC_DAYS, "large_days": LARGE_SYNC_DAYS}
+    try:
+        r = check_range(frm, to)
+    except RangeError as e:
+        err(422, "invalid_dates", str(e), fields={"date_from": str(e)})
+    return frm, to, {"date_from": frm.isoformat(), "date_to": to.isoformat(), "days": r["days"],
+                     "plants": s.tafe_plant_list, "large": r["large"], "large_days": LARGE_SYNC_DAYS,
+                     "old": r["old"], "reasons": r["reasons"]}
+
+
+def _need_tafe() -> None:
+    if not get_settings().tafe_configured:
+        err(409, "tafe_not_configured", "TAFE Channel is not set up. Add TAFE_USER and TAFE_PASS to the server "
+            "settings (backend/.env on the PC, Environment Variables on Vercel).")
+
+
+def _confirmations(body: SyncIn, plan: dict) -> None:
+    if not body.confirmed:
+        err(428, "confirm_required", "Confirm the dates first.", plan=plan)
+    if plan["large"] and not body.confirm_large:
+        err(428, "confirm_large_required", "Confirm this range first: " + "; ".join(plan["reasons"]) + ".", plan=plan)
 
 
 @router.post("/api/admin/sync/plan")
@@ -74,22 +93,31 @@ def sync_plan(body: SyncIn, admin=Depends(require_admin)):
     return _plan(body)[2]
 
 
+@router.post("/api/admin/sync/preview")
+def sync_preview(body: SyncIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """Dry run: reads TAFE like a sync and answers what the sync WOULD create / update / leave unchanged / skip.
+    Nothing is saved: no notification, complaint, sync run or log (see tafe_sync.preview)."""
+    _need_tafe()
+    frm, to, plan = _plan(body)
+    _confirmations(body, plan)
+    if busy_run(db):
+        err(409, "sync_busy", "A TAFE sync is running. Preview after it has finished.")
+    db.rollback()
+    log.info("Sync preview by admin %s: %s to %s (%d days)", admin.id, frm, to, plan["days"])
+    result = preview(db, frm, to, budget=get_settings().sync_budget_seconds() or PREVIEW_SECONDS)
+    if result["login_failed"]:
+        err(502, "tafe_login_failed", result["error"] or "TAFE Channel sign-in failed.")
+    return result
+
+
 @router.post("/api/admin/sync/start")
 def sync_start(body: SyncIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
-    s = get_settings()
-    if not s.tafe_configured:
-        err(409, "tafe_not_configured", "TAFE Channel is not set up. Add TAFE_USER and TAFE_PASS to the server "
-            "settings (backend/.env on the PC, Environment Variables on Vercel).")
+    _need_tafe()
     frm, to, plan = _plan(body)
     n_days = plan["days"]
     # A sync reads TAFE for minutes, so it never starts from a stray or repeated request: the Sync page sends
     # confirmed=true only after the person pressed Start in its confirmation dialog.
-    if not body.confirmed:
-        err(428, "confirm_required", "Confirm the dates before the sync starts.", plan=plan)
-    if plan["large"] and not body.confirm_large:
-        err(428, "confirm_large_required",
-            f"This sync reads {n_days} days of TAFE data, which takes a long time. Confirm the long range first.",
-            plan=plan)
+    _confirmations(body, plan)
     log.info("Sync now confirmed by admin %s: %s to %s (%d days)", admin.id, frm, to, n_days)
     try:
         run = start_manual(db, frm, to, admin.id)
@@ -106,6 +134,10 @@ def sync_continue(run_id: int, db: Session = Depends(get_db), admin=Depends(requ
         err(404, "not_found", "Sync run not found.")
     if run.status == "done":
         return run_json(run)
+    _need_tafe()   # before anything is changed: a clear answer, not a run marked failed
+    other = busy_run(db, exclude=run.id)
+    if other:
+        err(409, "sync_busy", "Another TAFE sync is running. Continue this one after it has finished.")
     if run.status in ("failed", "incomplete"):   # only the searches that failed are read again
         # (an interrupted run - still "running" but silent for STALE_MINUTES - simply continues where it stopped)
         reopen_failed(run)

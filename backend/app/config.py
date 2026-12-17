@@ -125,8 +125,10 @@ class Settings(BaseSettings):
     tafe_tries: int = 2
     tafe_details_refresh_days: int = 7      # open notifications get their details read again after this many days
     tafe_sync_times: str = "07:00,13:00"    # India time; used by the PC scheduler (Vercel uses vercel.json crons)
-    tafe_scheduler: bool = True             # PC only: run the sync at TAFE_SYNC_TIMES while the server runs
-    tafe_debug_dir: str = "data/tafe_debug" # PC only: odd TAFE replies are saved here (tokens removed)
+    tafe_scheduler: bool = False            # PC only: run the sync at TAFE_SYNC_TIMES while the server runs.
+                                            # Off unless TAFE_SCHEDULER=true is set explicitly (opt-in, 16/12/2026).
+    tafe_debug_dir: str = ""                # PC only, off by default: a folder (e.g. data/tafe_debug) where odd TAFE
+                                            # replies are kept as page LAYOUT only (no text, values, links or tokens)
     auto_translate: bool = True             # write Hindi and Tamil automatically whenever the English is saved
     auto_approve_translations: bool = True  # ...and approve them when they pass every check (else a person approves)
     ai_estimate_description: bool = True    # TAFE gave no defect text: AI writes a probable one from the history
