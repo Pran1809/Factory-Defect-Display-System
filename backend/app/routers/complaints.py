@@ -194,15 +194,10 @@ def update_complaint(complaint_id: int, body: ComplaintUpdate, db: Session = Dep
 @router.delete("/complaints/{complaint_id}")
 def delete_complaint(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
     c = load(db, complaint_id, lock=True)
-    files = [(m.stored_filename, m.storage_backend) for m in c.media] + [(p.stored_filename, p.storage_backend) for p in c.photos]
     was_published, code = c.status_code == PUBLISHED, c.complaint_code
-    if c.source == "tafe" and c.tafe_notifications:
-        # deleted on purpose: the next TAFE sync must not create it again (every notification counted in it)
-        from ..services.tafe_complaints import jdump, jload
-        for n in c.tafe_notifications if c.group_key else [c.tafe_notification]:
-            if n is not None:
-                n.detail = jdump({**jload(n.detail, {}), "_dismissed": True})
-    db.delete(c)
+    # deleted on purpose: the next TAFE sync must not create it again (every notification counted in it)
+    from ..services.tafe_complaints import discard_complaint
+    files = discard_complaint(db, c)
     db.commit()
     storage.delete_stored(files)
     if was_published:

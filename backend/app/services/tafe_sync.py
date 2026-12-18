@@ -464,6 +464,7 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
                 res = _unit_complaints(db, run, stats, note, deadline)
                 prog["outcomes"] = merge_outcomes(prog.get("outcomes", {}), res.pop("outcomes"))
                 complete = res.pop("complete", True)
+                prog["auto_deleted_nos"] = sorted(set(prog.get("auto_deleted_nos", [])) | set(res.pop("auto_deleted_nos", [])))
                 results[str(i)] = res
                 # grouping figures of the whole run, from its final outcomes (consistent after a retry)
                 from .tafe_groups import grouping_totals
@@ -919,6 +920,13 @@ def _unit_complaints(db, run, stats, note, deadline=None) -> dict:
             outcomes[n.notification_no] = "created"
         made += len(notes)
         db.commit()
+    # TAFE complaints nobody published within TAFE_DRAFT_DAYS: deleted AFTER this step's new reports were counted
+    # (a complaint that got a new report now has just changed, so it gets another full period)
+    auto_deleted: list[str] = []
+    if complete:
+        gone = tafe_groups.delete_stale_drafts(db, note, nos_out=auto_deleted)
+        if gone:
+            stats["drafts_deleted"] = stats.get("drafts_deleted", 0) + len(gone)
     if same:   # only the "last read from TAFE" time; the complaint's own "updated" time stays as it is
         now = utcnow()
         for part in _chunks(sorted(set(same))):
@@ -955,7 +963,7 @@ def _unit_complaints(db, run, stats, note, deadline=None) -> dict:
     return {"considered": considered, "created": made, "updated": updated, "unchanged": unchanged_n,
             "history": 0, "skipped_other": other, "failed": failed_n,
             "skipped": {k: v for k, v in skipped.items() if v and k != "failed"},
-            "message": message, "outcomes": outcomes, "complete": complete}
+            "message": message, "outcomes": outcomes, "complete": complete, "auto_deleted_nos": auto_deleted}
 
 
 def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:

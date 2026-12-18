@@ -158,6 +158,7 @@ export default function SyncPage() {
               <div><dt>Plants</dt><dd>{status.plants.join(', ')} (company {status.company})</dd></div>
               <div><dt>Complaints</dt><dd>One complaint per <strong>part number</strong> with up to {status.issues_per_complaint} defects (more: a second complaint). Reports of the same issue are counted together: times reported and total quantity. {status.group_with_ai && status.auto_ai && status.ai?.available ? 'AI decides which reports are the same issue.' : 'Same issue = similar wording.'} Always drafts.</dd></div>
               <div><dt>Next week</dt><dd>New reports join the part's complaint while it is active. A repeat keeps it on the TV; a <strong>new issue</strong> takes it off the TV until it is published again.</dd></div>
+              <div><dt>Not published</dt><dd>{status.draft_days ? <>A TAFE complaint nobody publishes within <strong>{status.draft_days} days</strong> of its last change (draft, or taken off the TV) is <strong>deleted</strong> at the next sync. Hand-typed drafts stay.</> : 'TAFE drafts stay until someone deals with them.'}</dd></div>
               <div><dt>On the TV</dt><dd>{status.expiry_days ? <>TAFE complaints leave the TV <strong>{status.expiry_days} days</strong> after publishing (archived, can be restored). Complaints typed in by hand stay.</> : 'TAFE complaints stay until someone archives them.'}</dd></div>
               <div><dt>AI after sync</dt><dd>{status.auto_ai ? (status.ai.available ? 'tidies the text, picks a category, drafts Hindi and Tamil' : `off: ${status.ai.message}`) : 'off (TAFE_AUTO_AI=false)'}</dd></div>
             </dl>
@@ -285,6 +286,7 @@ function groupingText(s) {
     n(s.repeats_merged, 'repeat counted', 'repeats counted')]
   if (s.taken_off_tv) out.push(`${s.taken_off_tv} taken off the TV for a new issue`)
   if (s.complaints_expired) out.push(`${s.complaints_expired} expired (archived)`)
+  if (s.drafts_deleted) out.push(`${s.drafts_deleted} never published, deleted`)
   return out.join(', ')
 }
 
@@ -326,7 +328,7 @@ function RunTotals({ s }) {
         {reasons && <><br /><strong>Skipped:</strong> {reasons}.</>}
         {s.complaints_failed ? <><br /><strong>Failed to save:</strong> {s.complaints_failed} (the reason is in the log below).</> : null}
       </p>
-      {(s.complaints_new || s.issues_added || s.repeats_merged || s.complaints_expired) ? (
+      {(s.complaints_new || s.issues_added || s.repeats_merged || s.complaints_expired || s.drafts_deleted) ? (
         <p className="small"><strong>Grouped by part number:</strong> {groupingText(s)}.</p>
       ) : null}
       {!(listedOk && outcomeOk) && <div className="callout callout-reject">These figures do not add up. Please report this run; the log below has the details.</div>}
@@ -416,7 +418,7 @@ function RunCard({ run, live }) {
   const toast = useToast()
   const [restoring, setRestoring] = useState(false)
   const [restored, setRestored] = useState(null)
-  const deleted = s.skipped_reasons?.deleted || 0
+  const deleted = (s.skipped_reasons?.deleted || 0) + (s.drafts_deleted || 0)
   const restore = async () => {
     setRestoring(true)
     try {
@@ -470,7 +472,7 @@ function RunCard({ run, live }) {
         <div className="callout callout-amber">
           {restored
             ? <><strong>{restored.restored} notification(s) allowed again.</strong> Use <strong>Sync now</strong> with the dates {fmtDay(restored.date_from)} – {fmtDay(restored.date_to)} to make their complaints (grouped by part number, as drafts).</>
-            : <><strong>{deleted} notification(s) were skipped because their complaint had been deleted on purpose.</strong> Deleting a TAFE complaint stops the sync from making it again. If that was not meant, let the sync bring them back.
+            : <><strong>{s.drafts_deleted ? `${s.drafts_deleted} complaint(s) were deleted because nobody published them in time` : ''}{s.drafts_deleted && s.skipped_reasons?.deleted ? '; ' : ''}{s.skipped_reasons?.deleted ? `${s.skipped_reasons.deleted} notification(s) were skipped because their complaint had been deleted on purpose` : ''}.</strong> A deleted TAFE complaint is not made again by itself. If that was not meant, let the sync bring them back.
                 <div className="callout-actions"><button className="btn btn-sm" disabled={restoring} onClick={restore}>{restoring ? 'Working…' : 'Let the sync bring them back'}</button></div></>}
         </div>
       )}

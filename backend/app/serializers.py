@@ -96,6 +96,12 @@ def part_detail(c: Complaint, p: DefectivePart, index: int) -> dict:
     }
 
 
+def _delete_after(c: Complaint) -> str | None:
+    from .services.tafe_groups import delete_after
+    d = delete_after(c)
+    return d.isoformat() if d else None
+
+
 def _first_notification(c: Complaint) -> str | None:
     """A grouped complaint has no single notification number: show its earliest one (the list shows the rest)."""
     if not c.group_key:
@@ -131,6 +137,7 @@ def complaint_summary(c: Complaint) -> dict:
         "part_name": c.part_name, "needs_photos": not any(m.media_type == "image" for m in c.media),
         "tafe_conflicts": len(tafe_conflicts(c)),
         "grouped": bool(c.group_key), "expires_at": iso(c.expires_at),
+        "delete_after": _delete_after(c),
         "published_at": iso(c.published_at), "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
     }
 
@@ -149,7 +156,7 @@ def complaint_detail(c: Complaint) -> dict:
         "translation_state": overall_state(c, "ta"), "hindi_translation_state": overall_state(c, "hi"),
         "publish_blockers": publish_blockers(c),
         "source": c.source, "part_name": c.part_name, "batch_number": c.batch_number,
-        "tafe": tafe_info(c, c.tafe_notification),
+        "tafe": tafe_info(c, c.tafe_notification), "delete_after": _delete_after(c),
         "repeat": complaint_repeat(object_session(c), c) if object_session(c) else None,
     }
 

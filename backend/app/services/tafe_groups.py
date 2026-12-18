@@ -88,6 +88,57 @@ def archive_expired(db: Session, note=None) -> int:
     return n
 
 
+# ---------------------------------------------------------------- drafts nobody published
+
+IST_OFFSET = timedelta(hours=5, minutes=30)
+
+
+def last_change(c: Complaint):
+    return c.updated_at or c.created_at
+
+
+def delete_after(c: Complaint):
+    """The India-time DATE from which a never-published TAFE complaint is deleted (at the next sync on or after it);
+    None when the rule does not apply to it."""
+    days = get_settings().tafe_draft_days
+    if not days or c.source != TAFE or c.status_code not in (DRAFT, UNPUBLISHED) or not last_change(c):
+        return None
+    return (last_change(c) + IST_OFFSET).date() + timedelta(days=days)
+
+
+def delete_stale_drafts(db: Session, note=None, today=None, nos_out: list | None = None) -> list[str]:
+    """Delete TAFE complaints that nobody published within TAFE_DRAFT_DAYS of their last change (new TAFE report or
+    a person's edit): drafts, and complaints taken off the TV and not published again. Complaints typed in by hand
+    are never touched. Their notifications are marked 'deleted on purpose' (the Sync page can bring them back).
+    Counted in whole India-time days, so last Sunday's drafts go at this Sunday's sync."""
+    from . import storage
+    from .tafe_complaints import discard_complaint
+    if not get_settings().tafe_draft_days:
+        return []
+    today = today or (utcnow() + IST_OFFSET).date()
+    rows = db.execute(select(Complaint).where(Complaint.source == TAFE, Complaint.status_code.in_([DRAFT, UNPUBLISHED]))
+                      .options(selectinload(Complaint.media), selectinload(Complaint.photos),
+                               selectinload(Complaint.tafe_notifications))).scalars().all()
+    gone, files = [], []
+    for c in rows:
+        due = delete_after(c)
+        if due is not None and due <= today:
+            gone.append(c.complaint_code)
+            if nos_out is not None:
+                nos_out += [n.notification_no for n in c.tafe_notifications]
+            files += discard_complaint(db, c)
+            log.info("complaint %s deleted automatically: not published within %s days of its last change",
+                     c.complaint_code, get_settings().tafe_draft_days)
+    if gone:
+        db.commit()
+        storage.delete_stored(files)
+        if note:
+            note(f"{len(gone)} TAFE complaint(s) never published within {get_settings().tafe_draft_days} days deleted: "
+                 + ", ".join(gone[:20]) + (" ..." if len(gone) > 20 else "")
+                 + " (their notifications can be brought back from this page)")
+    return gone
+
+
 # ---------------------------------------------------------------- same issue?
 
 WORD = re.compile(r"[a-z0-9]*[a-z][a-z0-9]*")   # words and codes like "m5" (bare numbers such as 11.8 are ignored)

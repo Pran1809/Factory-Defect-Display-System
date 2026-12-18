@@ -13,6 +13,8 @@ const TABS = [
   ['archived', 'Archived', (s) => s.archived],
 ]
 
+const fmtDay = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+
 export default function Dashboard() {
   const toast = useToast()
   const navigate = useNavigate()
@@ -172,7 +174,7 @@ export default function Dashboard() {
                     <span className={`count-chip ${r.media.videos ? 'is-pass' : ''}`} title="Videos">▶ {r.media.videos}</span>
                     {r.needs_photos && r.status !== 'archived' && <div><span className="pill pill-amber">Waiting for photos</span></div>}
                   </td>
-                  <td data-label="Status"><div className="pill-stack"><StatusPill status={r.status} />{r.status !== 'published' && <><TranslationPill state={r.hindi_translation_state} lang="hi" /><TamilPill state={r.translation_state} /></>}</div></td>
+                  <td data-label="Status"><div className="pill-stack"><StatusPill status={r.status} />{r.status !== 'published' && <><TranslationPill state={r.hindi_translation_state} lang="hi" /><TamilPill state={r.translation_state} /></>}{r.delete_after && <span className="pill pill-amber" title="A TAFE complaint nobody publishes is deleted automatically at the next sync on or after this date">Deleted {fmtDay(r.delete_after)} if not published</span>}</div></td>
                   <td className="row-actions">
                     <button className="btn btn-sm" onClick={() => setPreview(r.id)}>Preview</button>
                     <Link className="btn btn-sm" to={`/admin/complaints/${r.id}`}>Edit</Link>

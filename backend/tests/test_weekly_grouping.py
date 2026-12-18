@@ -477,3 +477,102 @@ def test_deleted_complaints_can_be_allowed_back(step, admin):
     r, _ = step("w-back-3", lambda db: None, [no])
     assert r["created"] == 1 and len(complaints_for("GW-10")) == 1          # made again, once
     assert admin.post(f"/api/admin/sync/runs/{rid}/restore-deleted", headers=H).json()["restored"] == 0
+
+
+# ---------------------------------------------------------------- TAFE complaints nobody published: deleted
+
+def _age(cid, days):
+    """Make the complaint's last change `days` days old."""
+    from app.db import SessionLocal
+    from app.models import Complaint
+    with SessionLocal() as db:
+        c = db.get(Complaint, cid)
+        c.updated_at = c.created_at = _now() - timedelta(days=days)
+        db.commit()
+
+
+def test_a_draft_nobody_published_for_a_week_is_deleted(step, admin):
+    from app.db import SessionLocal
+    from app.models import Complaint, TafeNotification
+    no = "5690000001"
+    step("w-stale-1", lambda db: _n(db, no, "GW-11", "Crack at weld"), [no])
+    (c,) = complaints_for("GW-11")
+    assert detail(admin, c["id"])["delete_after"]                            # the warning date is shown
+    _age(c["id"], 6)
+    r, _ = step("w-stale-2", lambda db: None, [])
+    assert complaints_for("GW-11")                                            # 6 days: kept
+    _age(c["id"], 7)
+    r, stats = step("w-stale-3", lambda db: None, [])
+    assert complaints_for("GW-11") == [] and stats["drafts_deleted"] >= 1 and no in r["auto_deleted_nos"]
+    with SessionLocal() as db:                                                # not made again by itself
+        n = db.query(TafeNotification).filter_by(notification_no=no).one()
+        assert json.loads(n.detail)["_dismissed"] is True and n.complaint_id is None
+    r, _ = step("w-stale-4", lambda db: None, [no])
+    assert r["skipped"] == {"deleted": 1}
+
+
+def test_a_new_report_gives_a_draft_another_week(step):
+    nos = ["5690000011", "5690000012"]
+    step("w-renew-1", lambda db: _n(db, nos[0], "GW-12", "Paint peeling"), nos[:1])
+    (c,) = complaints_for("GW-12")
+    _age(c["id"], 9)                                                          # old, but TAFE reports it again now
+    r, _ = step("w-renew-2", lambda db: _n(db, nos[1], "GW-12", "Paint peeling off"), nos[1:])
+    (c,) = complaints_for("GW-12")
+    assert c["parts"][0]["occurrences"] == 2                                  # kept, with the new report
+
+
+def test_unpublished_tafe_complaints_go_too_but_manual_and_published_ones_stay(step, admin):
+    from app.db import SessionLocal
+    from app.models import Complaint
+    from .conftest import new_complaint
+    off = "5690000021"
+    step("w-off-1", lambda db: _n(db, off, "GW-13", "Bend flattened"), [off])
+    (t,) = complaints_for("GW-13")
+    with SessionLocal() as db:
+        db.get(Complaint, t["id"]).status_code = "unpublished"               # taken off the TV, never published again
+        db.commit()
+    on = "5690000022"
+    step("w-on-1", lambda db: _n(db, on, "GW-14", "Burr inside"), [on])
+    (p,) = complaints_for("GW-14")
+    admin.put(f"/api/admin/parts/{p['parts'][0]['id']}", json={"description": "Burr inside the pipe end"}, headers=H)
+    assert admin.post(f"/api/admin/complaints/{p['id']}/publish", headers=H).status_code == 200
+    manual = new_complaint(admin).json()["id"]                                # typed in by hand, a draft
+    for cid in (t["id"], p["id"], manual):
+        _age(cid, 30)
+    step("w-off-2", lambda db: None, [])
+    assert complaints_for("GW-13") == []                                      # unpublished TAFE: deleted
+    assert complaints_for("GW-14")                                            # published: stays (expiry rule)
+    with SessionLocal() as db:
+        assert db.get(Complaint, manual) is not None                          # manual draft: never touched
+
+
+def test_last_sundays_drafts_go_at_this_sundays_sync():
+    from app.models import DRAFT, Complaint
+    from app.services.tafe_groups import delete_after
+    sunday_1705_ist = datetime(2034, 6, 4, 11, 35)                            # UTC
+    c = Complaint(source="tafe", status_code=DRAFT, updated_at=sunday_1705_ist, created_at=sunday_1705_ist)
+    assert delete_after(c) == date(2034, 6, 11)                               # the next Sunday, whatever the minute
+    assert delete_after(Complaint(source="manual", status_code=DRAFT, updated_at=sunday_1705_ist)) is None
+
+
+def test_the_restore_button_also_brings_back_auto_deleted_ones(step, admin):
+    from app.db import SessionLocal
+    from app.services import tafe_sync
+    no = "5690000031"
+    step("w-rb-1", lambda db: _n(db, no, "GW-15", "Weld porosity", day=DAY - timedelta(days=40)), [no])
+    (c,) = complaints_for("GW-15")
+    _age(c["id"], 10)
+    r, stats = step("w-rb-2", lambda db: None, [])
+    assert complaints_for("GW-15") == [] and no in r["auto_deleted_nos"]
+    with SessionLocal() as db:
+        run = tafe_sync.create_run(db, "w-rb-run", "manual", DAY, DAY, ["1000"])
+        prog = json.loads(run.progress)
+        prog["auto_deleted_nos"] = r["auto_deleted_nos"]
+        run.progress, run.status = json.dumps(prog), "done"
+        db.commit()
+        rid = run.id
+    res = admin.post(f"/api/admin/sync/runs/{rid}/restore-deleted", headers=H).json()
+    assert no in res["notification_nos"]
+    assert res["date_from"] == (DAY - timedelta(days=40)).isoformat()       # the Sync now must reach back that far
+    r, _ = step("w-rb-3", lambda db: None, [no])
+    assert r["created"] == 1 and len(complaints_for("GW-15")) == 1

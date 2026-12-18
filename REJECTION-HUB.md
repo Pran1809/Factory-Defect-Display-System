@@ -186,3 +186,14 @@ Follow `DEPLOY-VERCEL.md` for the settings, with these differences:
   - the sign-in form;
   - opening TIPS II details. The report could not confirm the `keyid` there, so the reader tries the row's link first
     and the details page address second.
+
+## TAFE complaints nobody publishes
+
+A TAFE complaint that is still a **draft**, or was **taken off the TV**, is deleted automatically at the
+first sync on or after **7 days** (`TAFE_DRAFT_DAYS`) from its last change, counted in IST days.
+
+- A new TAFE report for the same part, or any edit by a person, restarts the 7 days.
+- Hand-typed complaints and published complaints are never touched (published ones follow the 21-day expiry).
+- The complaint list and the complaint page show the date ("Deleted … if not published").
+- Its TAFE notifications are marked as deleted, so the sync does not make it again by itself.
+  The run card on the Sync page has **Let the sync bring them back** to undo it.

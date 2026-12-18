@@ -45,6 +45,7 @@ def sync_status(db: Session = Depends(get_db), admin=Depends(require_admin)):
         "weekly_days": s.tafe_weekly_days,
         "next_run": (lambda t: t.isoformat(timespec="minutes") if t else None)(next_scheduled()),
         "issues_per_complaint": s.tafe_issues_per_complaint, "expiry_days": s.tafe_expiry_days,
+        "draft_days": s.tafe_draft_days,
         "group_with_ai": s.tafe_group_with_ai,
         "times": [t.strip() for t in s.tafe_sync_times.split(",") if t.strip()],
         "where": "vercel" if on_vercel() else "pc", "scheduler_on": (s.tafe_scheduler and not on_vercel()),
@@ -169,20 +170,27 @@ def sync_restore_deleted(run_id: int, db: Session = Depends(get_db), admin=Depen
         err(404, "not_found", "Sync run not found.")
     if busy_run(db):
         err(409, "sync_busy", "A TAFE sync is running. Try again when it has finished.")
-    nos = [no for no, o in jload(run.progress, {}).get("outcomes", {}).items() if o == "deleted"]
-    restored = []
+    prog = jload(run.progress, {})
+    # skipped as 'deleted on purpose', and those whose complaints this run deleted (never published in time)
+    nos = sorted({no for no, o in prog.get("outcomes", {}).items() if o == "deleted"} | set(prog.get("auto_deleted_nos", [])))
+    restored, dates = [], []
     for i in range(0, len(nos), 500):
         for n in db.execute(select(TafeNotification).where(TafeNotification.notification_no.in_(nos[i:i + 500]))).scalars():
             d = jload(n.detail, {})
             if d.pop("_dismissed", None):
                 n.detail = jdump(d) if d else None
                 restored.append(n.notification_no)
+                if n.notification_date:
+                    dates.append(n.notification_date)
     if restored:
         _log(run, f"{len(restored)} notification(s) whose complaint had been deleted may become complaints again "
                   f"(allowed by {admin.username}); the next sync of these dates makes them")
     db.commit()
+    # the dates a Sync now must cover to make their complaints again
+    frm = min(dates + [run.date_from]) if restored else run.date_from
+    to = max(dates + [run.date_to]) if restored else run.date_to
     return {"restored": len(restored), "notification_nos": sorted(restored),
-            "date_from": run.date_from.isoformat(), "date_to": run.date_to.isoformat()}
+            "date_from": frm.isoformat(), "date_to": to.isoformat()}
 
 
 @router.get("/api/admin/sync/runs")

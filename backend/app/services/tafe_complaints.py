@@ -399,3 +399,15 @@ def tafe_info(c: Complaint, n: TafeNotification | None) -> dict | None:
         out["notification_count"] = sum(len(i["notifications"]) for i in issues)
         out["ai_pending"] = any(i["ai_pending"] for i in issues)
     return out
+
+
+def discard_complaint(db: Session, c: Complaint) -> list[tuple[str, str]]:
+    """Delete a complaint (by a person or automatically). A TAFE complaint's notifications are marked 'deleted on
+    purpose' so the sync does not make it again. Returns the stored files to remove AFTER the database commit."""
+    files = [(m.stored_filename, m.storage_backend) for m in c.media] + [(p.stored_filename, p.storage_backend) for p in c.photos]
+    if c.source == TAFE and c.tafe_notifications:
+        for n in c.tafe_notifications if c.group_key else [c.tafe_notification]:
+            if n is not None:
+                n.detail = jdump({**jload(n.detail, {}), "_dismissed": True})
+    db.delete(c)
+    return files
