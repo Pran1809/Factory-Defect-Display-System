@@ -194,6 +194,8 @@ const MediaManager = forwardRef(function MediaManager(
             {ready ? 'Each file uploads as soon as you add it.' : 'They are uploaded when you save.'}
             {' '}JPG, PNG, WEBP up to {lim.max_image_mb} MB. MP4, WEBM up to {lim.max_video_mb} MB.
             Up to {lim.max_images_per_part} photos and {lim.max_videos_per_part} videos here.
+            {' '}Videos must be H.264: set the phone camera to &lsquo;Most Compatible&rsquo; (iPhone) or turn off
+            &lsquo;HEVC / High efficiency&rsquo; (Android). HEVC videos are refused because the factory TV cannot play them.
           </span>
         </label>
       )}

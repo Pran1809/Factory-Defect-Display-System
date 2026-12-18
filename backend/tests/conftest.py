@@ -209,10 +209,25 @@ def _box(kind: bytes, payload: bytes) -> bytes:
     return (len(payload) + 8).to_bytes(4, "big") + kind + payload
 
 
-def mp4_bytes(size: int = 4096, truncated: bool = False) -> bytes:
-    """A structurally valid MP4 (ftyp + moov + mdat boxes). Not playable, but passes the server's checks."""
-    data = (_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41") + _box(b"moov", b"\x00" * 40)
-            + _box(b"mdat", os.urandom(size)))
+def _track(codec: bytes, handler: bytes = b"vide") -> bytes:
+    """A 'trak' box with the parts the codec check reads: handler type and the first sample description."""
+    hdlr = _box(b"hdlr", b"\x00" * 8 + handler + b"\x00" * 12 + b"\x00")
+    entry = _box(codec, b"\x00" * 6 + b"\x00\x01" + b"\x00" * 70)           # a sample entry (contents not read)
+    stsd = _box(b"stsd", b"\x00" * 4 + (1).to_bytes(4, "big") + entry)
+    return _box(b"trak", _box(b"tkhd", b"\x00" * 84)
+                + _box(b"mdia", _box(b"mdhd", b"\x00" * 24) + hdlr
+                       + _box(b"minf", _box(b"stbl", stsd + _box(b"stts", b"\x00" * 8)))))
+
+
+def mp4_bytes(size: int = 4096, truncated: bool = False, codec: bytes = b"avc1", audio: bool = True,
+              moov_last: bool = False, video: bool = True) -> bytes:
+    """A structurally valid MP4 (ftyp + moov + mdat boxes) with an H.264 picture track (the format phones use with
+    'Most Compatible'), unless another codec is given. Not playable, but passes the server's checks."""
+    moov = _box(b"moov", _box(b"mvhd", b"\x00" * 100) + (_track(codec) if video else b"")
+                + (_track(b"mp4a", b"soun") if audio else b""))
+    mdat = _box(b"mdat", os.urandom(size))
+    ftyp = _box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
+    data = ftyp + (mdat + moov if moov_last else moov + mdat)
     return data[:-200] if truncated else data
 
 

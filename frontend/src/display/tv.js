@@ -21,6 +21,7 @@ export const useTv = () => useContext(TvContext)
 const memory = new Map()
 export const recall = (key) => memory.get(key) || 0
 export const remember = (key, value) => { memory.set(key, value) }
+export const forget = () => { memory.clear() }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 

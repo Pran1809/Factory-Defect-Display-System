@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from ..db import get_db
-from ..config import get_settings
+from ..config import get_settings, on_vercel
 from ..models import PUBLISHED, Complaint, ComplaintPhoto, DefectivePart, MediaAttachment
 from ..security import admin_from_request
 from ..serializers import display_json
@@ -51,9 +51,15 @@ def display_feed(db: Session = Depends(get_db)):
         .order_by(Complaint.published_at.desc(), Complaint.id.desc())
     ).scalars().all()
     items = [display_json(c) for c in rows if not display_blockers(c)]  # defence in depth
-    version = hashlib.sha256(json.dumps(items, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
-    return {"version": version, "complaints": items,
-            "settings": {"video_max_hold_seconds": get_settings().tv_video_max_hold_seconds}}
+    s = get_settings()
+    settings = {"video_max_hold_seconds": s.tv_video_max_hold_seconds,
+                # Vercel functions cannot keep a WebSocket open: the TV must not keep trying there.
+                "live_updates": not on_vercel(),
+                "poll_seconds": s.tv_poll_seconds, "reload_hours": s.tv_reload_hours}
+    # The settings are part of the version, so a TV also picks up a changed setting (not only new complaints).
+    payload = json.dumps({"complaints": items, "settings": settings}, sort_keys=True, ensure_ascii=False)
+    version = hashlib.sha256(payload.encode()).hexdigest()[:16]
+    return {"version": version, "complaints": items, "settings": settings}
 
 
 @router.get("/api/photos/{photo_id}/file")

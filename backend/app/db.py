@@ -7,8 +7,10 @@ Python, so it installs everywhere). The engine is chosen by DATABASE_URL:
 """
 import os
 import ssl
+import time
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -125,28 +127,68 @@ def _pg_ssl(u: URL, mode: str, root_cert: str | None):
     return u, ctx
 
 
-def make_engine(url: str | URL | None = None, serverless: bool | None = None, **kw):
-    """An engine for the app or for tools (the MySQL -> PostgreSQL copy uses one for each side)."""
+def make_engine(url: str | URL | None = None, serverless: bool | None = None, reuse: bool = False, **kw):
+    """An engine for the app or for tools (the MySQL -> PostgreSQL copy uses one for each side).
+
+    serverless (default: on Vercel) without reuse opens one connection per use (NullPool), which tools and tests rely
+    on. reuse=True (only the app's own engine) keeps a small pool on Vercel too; see _serverless_pool."""
     s = get_settings()
     u = normalize_url(url or s.database_url)
     serverless = bool(os.environ.get("VERCEL")) if serverless is None else serverless
     connect_args = {}
     if u.get_backend_name() == "postgresql":
-        u, ctx = _pg_ssl(u, s.database_ssl, s.database_ssl_root_cert)
+        u, ctx = _pg_ssl(u, s.database_ssl, s.database_ssl_root_cert)  # certificate checks are unchanged
         if ctx is not None:
             connect_args["ssl_context"] = ctx
         connect_args["timeout"] = 15
+    if serverless and reuse and s.db_reuse_connections:
+        return _serverless_pool(u, s, connect_args, **kw)
     if serverless:
-        # Serverless: each function instance is short-lived and may be frozen between requests, so a pool of
-        # kept-open connections would go stale. Open one per request instead.
+        # One connection per use: nothing is kept open between requests.
         return create_engine(u, poolclass=NullPool, connect_args=connect_args, **kw)
     return create_engine(u, pool_pre_ping=True, pool_recycle=1800, connect_args=connect_args, **kw)
+
+
+def _serverless_pool(u, s, connect_args, **kw):
+    """A small pool for a Vercel function instance (Fluid compute reuses an instance for many requests).
+
+    - At most DB_POOL_SIZE + DB_MAX_OVERFLOW connections per instance (default 1 + 2), so many instances together
+      stay far below Supabase's connection limit. A request that finds all of them busy waits at most
+      DB_POOL_TIMEOUT_SECONDS and then fails with a clear error instead of opening more.
+    - An instance can be frozen between requests; its connections may then be dead (closed by Supabase or the network).
+      A connection that was idle longer than DB_PING_AFTER_SECONDS is tested with one 'SELECT 1' before use and
+      replaced if it does not answer. Connections in steady use skip the test (no extra round trip).
+    - Connections older than DB_POOL_RECYCLE_SECONDS are closed and reopened, so none is kept for long.
+    - A connection that fails during a query is thrown away by SQLAlchemy; the next request opens a new one."""
+    engine = create_engine(u, pool_size=s.db_pool_size, max_overflow=s.db_max_overflow,
+                           pool_timeout=s.db_pool_timeout_seconds, pool_recycle=s.db_pool_recycle_seconds,
+                           pool_use_lifo=True, connect_args=connect_args, **kw)
+    ping_after = s.db_ping_after_seconds
+
+    @event.listens_for(engine, "checkin")
+    def _remember_last_use(dbapi_conn, record):
+        record.info["last_used"] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def _test_if_idle(dbapi_conn, record, proxy):
+        last = record.info.get("last_used")
+        if last is None or time.monotonic() - last < ping_after:
+            return  # brand-new connection, or used a moment ago
+        try:
+            alive = engine.dialect.do_ping(dbapi_conn)
+        except Exception:
+            alive = False
+        if not alive:
+            # SQLAlchemy throws this connection away and tries again with a fresh one.
+            raise DisconnectionError("database connection was closed while idle")
+
+    return engine
 
 
 def get_engine():
     global _engine, _SessionLocal
     if _engine is None:
-        _engine = make_engine()
+        _engine = make_engine(reuse=True)
         _SessionLocal = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
     return _engine
 

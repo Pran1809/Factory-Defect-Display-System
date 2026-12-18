@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -65,6 +65,17 @@ class Settings(BaseSettings):
     #   require : encrypted, certificate NOT checked (not recommended)      disable: no SSL (local only)
     database_ssl: str = "auto"
     database_ssl_root_cert: str | None = None
+    # Vercel only (the PC always keeps its normal pool). With Fluid compute one function instance answers many
+    # requests, so it keeps a FEW connections open between them instead of a new encrypted connection per request.
+    # Per instance at most DB_POOL_SIZE + DB_MAX_OVERFLOW connections; a connection idle longer than
+    # DB_PING_AFTER_SECONDS is checked before use, one older than DB_POOL_RECYCLE_SECONDS is replaced.
+    # DB_REUSE_CONNECTIONS=false returns to one connection per request.
+    db_reuse_connections: bool = True
+    db_pool_size: int = Field(1, ge=1, le=5)
+    db_max_overflow: int = Field(2, ge=0, le=5)
+    db_pool_timeout_seconds: int = Field(10, ge=1, le=60)
+    db_pool_recycle_seconds: int = Field(240, ge=30, le=3600)
+    db_ping_after_seconds: int = Field(30, ge=0, le=3600)
 
     # Security
     secret_key: str | None = None  # signs session tokens; auto-generated into data/ if empty (REQUIRED on Vercel)
@@ -107,6 +118,13 @@ class Settings(BaseSettings):
 
     # Smart TV: while a worker plays a video, its complaint stays on screen until it stops, but never longer than this.
     tv_video_max_hold_seconds: int = 180
+    # How often the TV asks for new complaints (seconds). On the PC a live connection also announces changes at once;
+    # on Vercel (no live connection) this is the only way, so a new complaint appears within this time.
+    tv_poll_seconds: int = Field(60, ge=15, le=600)
+    # The TV page reloads itself after this many hours, to recover from browsers that slow down or close after
+    # running for a long time (e.g. Silk on Fire TV). Only between two complaints, never while a video plays and
+    # only when the server answers. 0 = never.
+    tv_reload_hours: float = Field(6, ge=0, le=72)
 
     # ---------------------------------------------------------------- Rejection Hub: TAFE Channel sync
     # Read-only reader of the TAFE Channel supplier portal. The user name and password are read ONLY here

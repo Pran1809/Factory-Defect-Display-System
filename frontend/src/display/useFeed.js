@@ -4,9 +4,17 @@ const CACHE_KEY = 'defect-display-feed-v2'
 const readCache = () => { try { return JSON.parse(localStorage.getItem(CACHE_KEY)) } catch { return null } }
 const writeCache = (d) => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)) } catch { /* storage unavailable */ } }
 
+export const DEFAULT_POLL_SECONDS = 60 // the server's TV_POLL_SECONDS overrides this
+const RETRY_SECONDS = 15              // while the server cannot be reached
+const MAX_SOCKET_FAILURES = 3         // live connection never opened this often in a row: stop trying (poll only)
+
 /**
- * Published complaints for the TV. WebSocket pushes 'refresh' signals; polling is the fallback
- * (every 15 s while the socket is down, every 60 s as a safety net when it is up).
+ * Published complaints for the TV.
+ * Polling is the main way: every TV_POLL_SECONDS (default 60 s), every 15 s while the server cannot be reached, and at
+ * once when the page becomes visible again. A new complaint is noticed by the feed's version.
+ * Where the server can push (the PC), a WebSocket announces changes at once. Where it cannot (Vercel: the feed says
+ * live_updates false), no WebSocket is opened at all; if the feed does not say, the TV stops trying after
+ * MAX_SOCKET_FAILURES attempts that never connected, instead of retrying forever.
  */
 export default function useFeed() {
   const [feed, setFeed] = useState(() => readCache())
@@ -39,13 +47,19 @@ export default function useFeed() {
     return inflight.current
   }, [])
 
-  // WebSocket with exponential back-off reconnect
+  // true / false from the server; undefined with an older server. null: no feed yet, so not known (wait for it).
+  const liveAllowed = feed ? feed.settings?.live_updates : null
+  const pollSeconds = Math.max(RETRY_SECONDS, Number(feed?.settings?.poll_seconds) || DEFAULT_POLL_SECONDS)
+
+  // WebSocket (only where the server supports it), with back-off; gives up if it never connects.
   useEffect(() => {
-    let ws, retry = 0, timer, closed = false
+    if (liveAllowed === null || liveAllowed === false || typeof WebSocket === 'undefined') { setLive(false); return undefined }
+    let ws, retry = 0, failures = 0, timer, closed = false
     const connect = () => {
+      let opened = false
       const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-      ws = new WebSocket(`${proto}://${location.host}/ws/display`)
-      ws.onopen = () => { retry = 0; setLive(true); fetchFeed() }
+      try { ws = new WebSocket(`${proto}://${location.host}/ws/display`) } catch { return }
+      ws.onopen = () => { opened = true; retry = 0; failures = 0; setLive(true); fetchFeed() }
       ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data)
@@ -55,23 +69,34 @@ export default function useFeed() {
       }
       ws.onclose = () => {
         setLive(false)
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null // nothing keeps the old socket alive
         if (closed) return
+        if (!opened && ++failures >= MAX_SOCKET_FAILURES) return // not available here: polling only
         timer = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++))
       }
       ws.onerror = () => ws.close()
     }
     connect()
-    return () => { closed = true; clearTimeout(timer); ws?.close() }
-  }, [fetchFeed])
+    return () => {
+      closed = true
+      clearTimeout(timer)
+      if (ws) { ws.onclose = null; ws.close() }
+      setLive(false)
+    }
+  }, [fetchFeed, liveAllowed])
 
-  // Polling fallback
+  // Polling: the normal interval while the server answers, faster only while it does not.
+  useEffect(() => {
+    const id = setInterval(fetchFeed, (online ? pollSeconds : RETRY_SECONDS) * 1000)
+    return () => clearInterval(id)
+  }, [fetchFeed, online, pollSeconds])
+
   useEffect(() => {
     fetchFeed()
-    const id = setInterval(fetchFeed, live ? 60000 : 15000)
     const onVisible = () => document.visibilityState === 'visible' && fetchFeed()
     document.addEventListener('visibilitychange', onVisible)
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible) }
-  }, [fetchFeed, live])
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [fetchFeed])
 
   return { feed, online, live, checkedAt }
 }

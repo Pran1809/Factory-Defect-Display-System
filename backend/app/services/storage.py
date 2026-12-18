@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from PIL import Image
 
 from ..config import get_settings
+from . import video_codec
 from .media_store import LOCAL, SUPABASE, StorageError, get_store
 
 IMAGE_FORMATS = {"JPEG": ("image/jpeg", ".jpg"), "PNG": ("image/png", ".png"), "WEBP": ("image/webp", ".webp")}
@@ -154,6 +155,9 @@ def _checked(tmp: Path, name: str, kind: tuple[str, str], total: int, sha: str) 
     if kind[1] == "mp4":
         if not _valid_mp4(tmp, total):
             _bad(f"'{name}' is not a complete MP4 video. Upload it again or re-export it.")
+        problem = video_codec.tv_problem(tmp, name)  # the picture format inside, not the file name or type
+        if problem:
+            _bad(problem, code="unsupported_video_codec")
         return ReceivedMedia(tmp, "video", "video/mp4", ".mp4", total, None, None, sha, name)
     if total < 1024:
         _bad(f"'{name}' is not a complete WEBM video.")

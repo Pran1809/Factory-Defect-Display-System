@@ -236,6 +236,20 @@ function SequenceGallery({ id, items, title, side = false, pick, onShow }) {
 }
 
 /**
+ * Stops a video AND frees what the browser keeps for it (download buffer, decoder). Only pausing leaves all of that in
+ * memory until the browser gets round to it; on a TV stick with little memory, hours of slides then fill it up and the
+ * system closes the browser. Without its address the element holds nothing; load() makes the browser drop it now.
+ * Only done while the element still shows this file (a re-used element may already have the next one).
+ */
+export function unloadVideo(v, url) {
+  if (!v) return
+  try { v.pause() } catch { /* already gone */ }
+  if (v.getAttribute('src') !== url) return
+  v.removeAttribute('src')
+  try { v.load() } catch { /* nothing loaded */ }
+}
+
+/**
  * A video with its own controls. It starts by itself (muted) when no other video is doing so and nobody is using the
  * screen. When a worker plays it, the complaint waits until it stops.
  */
@@ -263,7 +277,7 @@ function TvVideo({ item, single, onBusy, onDone }) {
       remember(key, v.ended ? 0 : v.currentTime)
       freeSlot()
       release(item.id)
-      v.pause()
+      unloadVideo(v, item.url)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id])
