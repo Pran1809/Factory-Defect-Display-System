@@ -12,6 +12,7 @@ const STATUS = {
 const RETRYABLE = ['partial', 'failed', 'incomplete', 'interrupted']
 const POLL_MS = 2000
 const CALL_TIMEOUT = 6 * 60 * 1000   // one call can work up to ~5 minutes on Vercel
+const fmtWhen = (iso) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const fmtDay = (iso) => (iso ? new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
 
 export default function SyncPage() {
@@ -147,11 +148,17 @@ export default function SyncPage() {
           <section className="panel">
             <h2>Schedule</h2>
             <dl className="kv">
-              <div><dt>Runs</dt><dd>Every day at {status.times.join(' and ')} (India time)</dd></div>
+              <div><dt>Runs</dt><dd>{status.schedule_scope === 'weekly'
+                ? <>Once a week: every <strong>{status.weekday}</strong> at {status.times.join(' and ')} (India time){status.next_run ? ` · next ${fmtWhen(status.next_run)}` : ''}</>
+                : `Every day at ${status.times.join(' and ')} (India time)`}</dd></div>
               <div><dt>Started by</dt><dd>{status.where === 'vercel' ? (status.cron_secret_set ? 'Vercel Cron' : 'Vercel Cron — CRON_SECRET is missing, so scheduled runs are refused') : (status.scheduler_on ? 'this server, while it is running' : 'nothing (TAFE_SCHEDULER is off)')}</dd></div>
-              <div><dt>Reads</dt><dd>Only <strong>yesterday</strong>'s notifications (India time){status.schedule_day ? `: a run today reads ${fmtDay(status.schedule_day)}` : ''}</dd></div>
+              <div><dt>Reads</dt><dd>{status.schedule_scope === 'weekly'
+                ? <>The last <strong>{status.weekly_days} days</strong>, up to the day it runs (last week's {status.weekday} is read again, so nothing is missed; a notification is never counted twice)</>
+                : <>Only <strong>yesterday</strong>'s notifications (India time){status.schedule_day ? `: a run today reads ${fmtDay(status.schedule_day)}` : ''}</>}</dd></div>
               <div><dt>Plants</dt><dd>{status.plants.join(', ')} (company {status.company})</dd></div>
-              <div><dt>New complaints</dt><dd>for every notification read, whatever its date (always as drafts)</dd></div>
+              <div><dt>Complaints</dt><dd>One complaint per <strong>part number</strong> with up to {status.issues_per_complaint} defects (more: a second complaint). Reports of the same issue are counted together: times reported and total quantity. {status.group_with_ai && status.auto_ai && status.ai?.available ? 'AI decides which reports are the same issue.' : 'Same issue = similar wording.'} Always drafts.</dd></div>
+              <div><dt>Next week</dt><dd>New reports join the part's complaint while it is active. A repeat keeps it on the TV; a <strong>new issue</strong> takes it off the TV until it is published again.</dd></div>
+              <div><dt>On the TV</dt><dd>{status.expiry_days ? <>TAFE complaints leave the TV <strong>{status.expiry_days} days</strong> after publishing (archived, can be restored). Complaints typed in by hand stay.</> : 'TAFE complaints stay until someone archives them.'}</dd></div>
               <div><dt>AI after sync</dt><dd>{status.auto_ai ? (status.ai.available ? 'tidies the text, picks a category, drafts Hindi and Tamil' : `off: ${status.ai.message}`) : 'off (TAFE_AUTO_AI=false)'}</dd></div>
             </dl>
           </section>
@@ -267,7 +274,18 @@ function runSummary(r) {
   parts.push(`${s.complaints_created || 0} created`, `${s.complaints_updated || 0} updated`, `${s.complaints_unchanged || 0} unchanged`)
   if (s.complaints_skipped) parts.push(`${s.complaints_skipped} skipped`)
   if (s.complaints_failed) parts.push(`${s.complaints_failed} failed to save`)
+  if (s.complaints_new || s.issues_added || s.repeats_merged) parts.push(groupingText(s))
   return parts.join(' · ')
+}
+
+/** What the grouping did: new complaints, new defects, repeats counted into a defect (weekly sync, 18/12/2026). */
+function groupingText(s) {
+  const n = (v, one, many) => `${v || 0} ${(v || 0) === 1 ? one : many}`
+  const out = [n(s.complaints_new, 'new complaint', 'new complaints'), n(s.issues_added, 'new defect', 'new defects'),
+    n(s.repeats_merged, 'repeat counted', 'repeats counted')]
+  if (s.taken_off_tv) out.push(`${s.taken_off_tv} taken off the TV for a new issue`)
+  if (s.complaints_expired) out.push(`${s.complaints_expired} expired (archived)`)
+  return out.join(', ')
 }
 
 /** The whole run's figures (runs from 16/12/2026): every notification has exactly one outcome, so they add up. */
@@ -308,6 +326,9 @@ function RunTotals({ s }) {
         {reasons && <><br /><strong>Skipped:</strong> {reasons}.</>}
         {s.complaints_failed ? <><br /><strong>Failed to save:</strong> {s.complaints_failed} (the reason is in the log below).</> : null}
       </p>
+      {(s.complaints_new || s.issues_added || s.repeats_merged || s.complaints_expired) ? (
+        <p className="small"><strong>Grouped by part number:</strong> {groupingText(s)}.</p>
+      ) : null}
       {!(listedOk && outcomeOk) && <div className="callout callout-reject">These figures do not add up. Please report this run; the log below has the details.</div>}
       <p className="small">{s.ai_done || 0} tidied by AI, {s.translated || 0} translated, {s.requests || 0} requests to TAFE.</p>
     </div>

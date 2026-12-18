@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from ..db import get_db
+from ..db import get_db, utcnow
 from ..config import get_settings, on_vercel
 from ..models import PUBLISHED, Complaint, ComplaintPhoto, DefectivePart, MediaAttachment
 from ..security import admin_from_request
@@ -47,10 +47,13 @@ def display_feed(db: Session = Depends(get_db)):
         select(Complaint).where(Complaint.status_code == PUBLISHED)
         .options(selectinload(Complaint.parts).selectinload(DefectivePart.translations),
                  selectinload(Complaint.parts).selectinload(DefectivePart.hindi_translations),
-                 selectinload(Complaint.media))
+                 selectinload(Complaint.media), selectinload(Complaint.tafe_notifications))
         .order_by(Complaint.published_at.desc(), Complaint.id.desc())
     ).scalars().all()
-    items = [display_json(c) for c in rows if not display_blockers(c)]  # defence in depth
+    from ..services.tafe_groups import is_expired
+    now = utcnow()
+    # defence in depth; an expired TAFE complaint leaves the TV at once (the next sync also archives it)
+    items = [display_json(c) for c in rows if not display_blockers(c) and not is_expired(c, now)]
     s = get_settings()
     settings = {"video_max_hold_seconds": s.tv_video_max_hold_seconds,
                 # Vercel functions cannot keep a WebSocket open: the TV must not keep trying there.

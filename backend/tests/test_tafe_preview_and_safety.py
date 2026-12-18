@@ -230,10 +230,11 @@ def test_no_ai_call_of_any_kind_while_ai_translation_is_off(admin, tafe, ai, mon
     with pytest.raises(TranslationError):
         create_message("system", "user")                    # the only place a client is made refuses
     from app.db import SessionLocal
-    from app.models import Complaint
+    from app.models import Complaint, TafeNotification
     with SessionLocal() as db:
-        c = db.query(Complaint).filter_by(notification_no="9835000001").one()
-        pid, cid = c.parts[0].id, c.id
+        n = db.query(TafeNotification).filter_by(notification_no="9835000001").one()
+        c = db.get(Complaint, n.complaint_id)
+        pid, cid = n.part_id, c.id
     assert admin.post(f"/api/admin/parts/{pid}/translations/generate", json={}, headers=H).status_code == 503
     admin.post(f"/api/admin/complaints/{cid}/tafe/ai", headers=H)   # the AI tidy button: answers, but calls nothing
     assert admin.post("/api/admin/translations/retry-failed", headers=H).status_code == 503

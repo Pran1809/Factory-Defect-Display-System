@@ -27,10 +27,13 @@ def row(no, day, plant, part, defect, level="I", status=""):
 def tafe(admin):
     from app.config import get_settings
     server, url = fake_tafe.start()
-    keys = ("TAFE_URL", "TAFE_USER", "TAFE_PASS", "TAFE_AUTO_AI", "TAFE_DEBUG_DIR")
+    keys = ("TAFE_URL", "TAFE_USER", "TAFE_PASS", "TAFE_AUTO_AI", "TAFE_DEBUG_DIR", "TAFE_SYNC_WEEKDAY",
+            "TAFE_SYNC_TIMES")
     old = {k: os.environ.get(k) for k in keys}
+    # this module tests the DAILY Auto Sync (yesterday only, 07:00 and 13:00), which is still available with
+    # TAFE_SYNC_WEEKDAY empty; the weekly default is tested in test_weekly_grouping.py
     os.environ.update({"TAFE_URL": url, "TAFE_USER": "vendor", "TAFE_PASS": "secret-pass", "TAFE_AUTO_AI": "false",
-                       "TAFE_DEBUG_DIR": ""})
+                       "TAFE_DEBUG_DIR": "", "TAFE_SYNC_WEEKDAY": "", "TAFE_SYNC_TIMES": "07:00,13:00"})
     get_settings.cache_clear()
     st = fake_tafe.STATE
     st.tips1, st.tips2, st.duplicate_first = [], [], False
@@ -172,8 +175,9 @@ def test_auto_sync_reads_only_yesterday_in_all_four_searches(admin, tafe):
 def test_auto_sync_updates_changes_keeps_locks_and_records_conflicts(admin, tafe):
     c = complaint(admin, "7100000011")
     pid = c["parts"][0]["id"]
+    key = f"part.description@{pid}"      # the lock of this defect (complaints from the sync are grouped)
     r = admin.put(f"/api/admin/parts/{pid}", json={"description": "Pipe end damaged (checked by QA)"}, headers=H)
-    assert r.status_code == 200 and "part.description" in r.json()["tafe"]["locked"]
+    assert r.status_code == 200 and key in r.json()["tafe"]["locked"]
     n = next(x for x in tafe.tips1 if x["no"] == "7100000011")
     n["qty"], n["status"], n["defects"] = 5, "CLOSED", ["Yesterday Madurai TIPS I - text changed on TAFE"]
     before = admin.get("/api/admin/complaints?source=tafe&page_size=100", headers=H).json()["total"]
@@ -184,7 +188,7 @@ def test_auto_sync_updates_changes_keeps_locks_and_records_conflicts(admin, tafe
     c = complaint(admin, "7100000011")
     assert c["parts"][0]["quantity_rejected"] == 5                                   # not locked: updated
     assert c["parts"][0]["description"] == "Pipe end damaged (checked by QA)"       # locked: kept
-    assert c["tafe"]["conflicts"]["part.description"]["tafe"] == "Yesterday Madurai TIPS I - text changed on TAFE"
+    assert c["tafe"]["conflicts"][key]["tafe"] == "Yesterday Madurai TIPS I - text changed on TAFE"
     assert admin.get("/api/admin/complaints?source=tafe&page_size=100", headers=H).json()["total"] == before
 
     # the same slot again: already done, nothing happens

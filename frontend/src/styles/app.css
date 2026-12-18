@@ -461,3 +461,7 @@
 .tr-history li p { margin: 4px 0 0; white-space: pre-wrap; }
 .settings-modes { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
 .settings-modes label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--paper); cursor: pointer; }
+
+/* grouped TAFE complaint: one block per defect (weekly sync) */
+.tafe-issue { border-top: 1px solid var(--line, #e5e7eb); margin-top: 14px; padding-top: 10px; }
+.tafe-issue h3 { font-size: 15px; margin: 0 0 6px; }

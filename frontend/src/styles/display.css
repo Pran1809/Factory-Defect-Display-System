@@ -228,3 +228,6 @@ button.tv-tile { cursor: zoom-in; }
 .tv-many.room-3:not(.is-text) { grid-template-columns: minmax(0, 20fr) minmax(0, 80fr); }
 .tv-grid.is-quad.room-1 .tv-card.is-row > .tv-gallery { width: 38%; }
 .tv-grid.is-quad.room-2 .tv-card.is-row > .tv-gallery { width: 28%; }
+
+/* a defect TAFE reported more than once (weekly sync: repeats are counted together) */
+.tv-qty.tv-repeat { background: #7c2d12; color: #fff; margin-left: 8px; }

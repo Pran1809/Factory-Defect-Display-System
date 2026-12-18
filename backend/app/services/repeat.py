@@ -11,20 +11,22 @@ from ..models import HistoryComplaint, TafeNotification
 WINDOW_DAYS = 180
 
 
-def repeat_info(db: Session, part_number: str | None, ref_date: date | None, own_no: str | None = None) -> dict | None:
+def repeat_info(db: Session, part_number: str | None, ref_date: date | None, own_no=None) -> dict | None:
+    """own_no: the complaint's own notification number(s); they are not EARLIER complaints."""
+    own = set(own_no) if isinstance(own_no, (set, list, tuple)) else ({own_no} if own_no else set())
     pn = (part_number or "").strip()
     if not pn:
         return None
     ref = ref_date or date.today()
     seen, rows = set(), []
     for h in db.execute(select(HistoryComplaint).where(HistoryComplaint.part_number == pn)).scalars():
-        if h.complaint_date and h.complaint_date <= ref and (not own_no or h.notification_no != own_no):
+        if h.complaint_date and h.complaint_date <= ref and h.notification_no not in own:
             key = h.notification_no or f"h{h.id}"
             rows.append((h.complaint_date, h.category, key))
             if h.notification_no:
                 seen.add(h.notification_no)
     for n in db.execute(select(TafeNotification).where(TafeNotification.part_number == pn)).scalars():
-        if n.notification_no in seen or n.notification_no == own_no or not n.notification_date:
+        if n.notification_no in seen or n.notification_no in own or not n.notification_date:
             continue
         if n.notification_date <= ref:
             rows.append((n.notification_date, None, n.notification_no))
@@ -44,8 +46,9 @@ def repeat_info(db: Session, part_number: str | None, ref_date: date | None, own
 def complaint_repeat(db: Session, c) -> dict | None:
     """The part of this complaint with the most earlier complaints in the last 6 months (None if none)."""
     best = None
+    own = {n.notification_no for n in c.tafe_notifications} if c.group_key else c.notification_no
     for p in c.parts:
-        info = repeat_info(db, p.part_number, c.inspection_date, c.notification_no)
+        info = repeat_info(db, p.part_number, c.inspection_date, own)
         if info and (best is None or (info["count_6m"], info["total"]) > (best["count_6m"], best["total"])):
             best = info
     return best

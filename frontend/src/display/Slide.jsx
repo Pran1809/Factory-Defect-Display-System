@@ -84,7 +84,8 @@ function Header({ c }) {
   const l = c.legacy || {}
   const day = (iso) => (iso ? new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null)
   const meta = [
-    ['TAFE no.', c.notification_no], ['Type', c.notification_type_label],
+    ['TAFE no.', c.notification_no && (c.notification_count > 1 ? `${c.notification_no} +${c.notification_count - 1}` : c.notification_no)],
+    ['Type', c.notification_type_label],
     ['Repeat', c.repeat?.count_6m ? `${c.repeat.count_6m} earlier in 6 months` : null],
     ['Material', c.material], [c.source === 'tafe' ? 'Notified' : 'Inspected', day(c.inspection_date)], ['Published', day(c.published_at)], ['Supplied', l.quantity_supplied],
     ['Product ID', l.product_id], ['Part', c.plant ? l.part_name : null], ['Customer', l.customer_name], ['Drawing no.', l.drawing_number],
@@ -114,6 +115,7 @@ function PartHead({ part, multiple, small }) {
       {part.part_number && <span className="tv-pn">{part.part_number}</span>}
       {part.defect_category && <span className="tv-cat">{part.defect_category}</span>}
       {part.quantity_rejected != null && <span className="tv-qty">{part.quantity_rejected} REJECTED</span>}
+      {part.occurrences > 1 && <span className="tv-qty tv-repeat" title="Times TAFE reported this defect">REPORTED {part.occurrences}×</span>}
     </div>
   )
 }

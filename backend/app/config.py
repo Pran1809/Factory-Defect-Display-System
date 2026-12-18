@@ -142,7 +142,16 @@ class Settings(BaseSettings):
     tafe_timeout_seconds: float = 75
     tafe_tries: int = 2
     tafe_details_refresh_days: int = 7      # open notifications get their details read again after this many days
-    tafe_sync_times: str = "07:00,13:00"    # India time; used by the PC scheduler (Vercel uses vercel.json crons)
+    tafe_sync_times: str = "17:00"          # India time of the Auto Sync (Vercel: vercel.json crons call it then)
+    tafe_sync_weekday: str = "sun"          # Auto Sync runs once a week on this day (mon..sun); "" = every day
+    tafe_weekly_days: int = Field(8, ge=1, le=31)   # a weekly Auto Sync reads this many days, ending on its own day
+                                            # (8 = Sunday to Sunday, so nothing posted after last week's run is missed)
+    tafe_issues_per_complaint: int = Field(3, ge=1, le=10)  # defects (issues) per grouped TAFE complaint; more -> a
+                                            # second complaint for the same part number
+    tafe_expiry_days: int = Field(21, ge=0, le=365)  # a published TAFE complaint leaves the TV after this many days
+                                            # (it is archived, not deleted); 0 = never
+    tafe_group_with_ai: bool = True         # AI decides which TAFE reports of one part number are the same issue
+                                            # (without AI: similar wording only)
     tafe_scheduler: bool = False            # PC only: run the sync at TAFE_SYNC_TIMES while the server runs.
                                             # Off unless TAFE_SCHEDULER=true is set explicitly (opt-in, 16/12/2026).
     tafe_debug_dir: str = ""                # PC only, off by default: a folder (e.g. data/tafe_debug) where odd TAFE

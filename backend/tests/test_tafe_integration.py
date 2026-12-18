@@ -93,6 +93,17 @@ def count(model, **kw):
         return db.query(getattr(models, model)).filter_by(**kw).count()
 
 
+def counted(no):
+    """How many complaints the notification is counted in (always 1 once it has one: never a duplicate)."""
+    from app.db import SessionLocal
+    from app.models import Complaint, TafeNotification
+    with SessionLocal() as db:
+        n = db.query(TafeNotification).filter_by(notification_no=no).one_or_none()
+        if n is None or n.complaint_id is None:
+            return 0
+        return db.query(Complaint).filter_by(id=n.complaint_id).count()
+
+
 def presses(tafe, since, ending):
     return sum(p.endswith(ending) for p in tafe.pressed[since:])
 
@@ -297,7 +308,7 @@ def test_retry_reads_only_the_failed_details_and_keeps_the_rest(admin, tafe):
     assert presses(tafe, before, ":link") == 0                    # the TIPS I search that worked is not read again
     assert stored("8840000002")["defects"] == ["read on retry"] and stored("8840000002")["complaint_id"]
     assert stored("8840000001")["fetched"] == first_read           # earlier results kept, not read again
-    assert count("Complaint", notification_no="8840000002") == 1
+    assert counted("8840000002") == 1
 
 
 def test_the_same_range_synced_twice_adds_nothing(admin, tafe):
@@ -312,7 +323,7 @@ def test_the_same_range_synced_twice_adds_nothing(admin, tafe):
     assert second["stats"].get("new_notifications", 0) == 0 and second["stats"].get("complaints_created", 0) == 0
     assert presses(tafe, before, ":link") == 0 and presses(tafe, before, ":hiddenCommand") == 0   # nothing read again
     for i in range(4):
-        assert count("Complaint", notification_no=f"88500000{i}") == 1
+        assert counted(f"88500000{i}") == 1
 
 
 def test_an_interrupted_run_is_shown_as_such_and_can_be_continued(admin, tafe):

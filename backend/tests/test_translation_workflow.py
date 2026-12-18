@@ -261,7 +261,7 @@ def test_worker_tv_shows_only_approved_translations(admin, ai):
 
 def test_tafe_import_gets_translations_once_and_sync_does_not_repeat_them(admin, ai, tafe):  # noqa: F811
     day = date(2027, 11, 1)    # a date no other test uses: only this test's complaint is in the sync's range
-    tafe.tips1, tafe.tips2 = [row("9500000001", day, "1000", "2916A01401", "Adaptor tight 12.5 mm")], []
+    tafe.tips1, tafe.tips2 = [row("9500000001", day, "1000", "2916A01441", "Adaptor tight 12.5 mm")], []   # its own part
     body = {"confirmed": True, "date_from": day.isoformat(), "date_to": day.isoformat()}
     run = admin.post("/api/admin/sync/start", json=body, headers=H).json()
     assert run["status"] == "done" and any("Hindi and Tamil written for 1" in line for line in run["log"]), \
@@ -277,7 +277,7 @@ def test_tafe_import_gets_translations_once_and_sync_does_not_repeat_them(admin,
 
 def test_tafe_import_is_not_blocked_by_ai_failure(admin, ai, tafe):  # noqa: F811
     day = date(2027, 11, 2)    # unique to this test
-    tafe.tips1, tafe.tips2 = [row("9500000002", day, "1000", "2916A01401", "Adaptor tight")], []
+    tafe.tips1, tafe.tips2 = [row("9500000002", day, "1000", "2916A01431", "Adaptor tight")], []   # its own part
     ai.mode = "rate_limit"
     run = admin.post("/api/admin/sync/start", json={"confirmed": True, "date_from": day.isoformat(),
                                                     "date_to": day.isoformat()}, headers=H).json()

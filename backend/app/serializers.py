@@ -1,4 +1,5 @@
 """Convert ORM objects to API JSON. Never includes secrets or password hashes."""
+from datetime import date
 from .models import Complaint, ComplaintPhoto, DefectivePart, MediaAttachment
 from sqlalchemy.orm import object_session
 
@@ -68,14 +69,15 @@ def _tr_status(c: Complaint, p: DefectivePart, lang: str) -> dict:
 
 
 def _original_english(c: Complaint, p: DefectivePart, index: int) -> str | None:
-    """TAFE's own English, when the description shown was tidied by AI (first part of a TAFE complaint only)."""
-    if index != 1 or not c.tafe_values:
+    """TAFE's own English, when the description shown was tidied by AI (the TAFE part of a complaint made per
+    notification; every TAFE defect of a grouped complaint)."""
+    from .services.tafe_complaints import is_grouped, part_vals
+    if is_grouped(c):
+        if not p.tafe_values:
+            return None
+    elif index != 1 or not c.tafe_values:
         return None
-    import json
-    try:
-        original = (json.loads(c.tafe_values) or {}).get("part.description")
-    except ValueError:
-        return None
+    original = part_vals(c, p).get("part.description")
     return original if original and original.strip() != (p.description or "").strip() else None
 
 
@@ -89,8 +91,17 @@ def part_detail(c: Complaint, p: DefectivePart, index: int) -> dict:
         # pending | generated | approved | failed | needs_review, with reasons (see services/auto_translate)
         "hindi_status": _tr_status(c, p, "hi"), "tamil_status": _tr_status(c, p, "ta"),
         "original_english": _original_english(c, p, index),
+        "occurrences": p.occurrences,
         "updated_at": iso(p.updated_at),
     }
+
+
+def _first_notification(c: Complaint) -> str | None:
+    """A grouped complaint has no single notification number: show its earliest one (the list shows the rest)."""
+    if not c.group_key:
+        return None
+    rows = c.tafe_notifications
+    return min(rows, key=lambda n: (n.notification_date or date.max, n.id)).notification_no if rows else None
 
 
 def _media_counts(items) -> dict:
@@ -112,10 +123,14 @@ def complaint_summary(c: Complaint) -> dict:
         "status": c.status_code, "status_label": c.status.label if c.status else c.status_code,
         "translation_state": overall_state(c, "ta"), "hindi_translation_state": overall_state(c, "hi"),
         "publishable": not publish_blockers(c),
-        "source": c.source, "notification_no": c.notification_no, "notification_type": c.notification_type,
+        "source": c.source, "notification_no": c.notification_no or _first_notification(c),
+        "notification_nos": [n.notification_no for n in c.tafe_notifications] if c.group_key else
+                            ([c.notification_no] if c.notification_no else []),
+        "notification_type": c.notification_type,
         "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
         "part_name": c.part_name, "needs_photos": not any(m.media_type == "image" for m in c.media),
         "tafe_conflicts": len(tafe_conflicts(c)),
+        "grouped": bool(c.group_key), "expires_at": iso(c.expires_at),
         "published_at": iso(c.published_at), "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
     }
 
@@ -152,6 +167,7 @@ def display_json(c: Complaint) -> dict:
         parts.append({
             "id": p.id, "number": i, "part_number": p.part_number, "defect_category": p.defect_category,
             "description": p.description, "quantity_rejected": p.quantity_rejected,
+            "occurrences": p.occurrences if (p.occurrences or 0) > 1 else None,   # "reported N times" on the TV
             "tamil_text": text_of(ta) if ta else "", "hindi_text": text_of(hi) if hi else "",
             "media": [media_json(m) for m in c.media_for(p.id)],
         })
@@ -162,7 +178,8 @@ def display_json(c: Complaint) -> dict:
         "legacy": legacy_json(c), "parts": parts,
         "general_media": [media_json(m) for m in c.media_for(None)],
         "published_at": iso(c.published_at), "updated_at": iso(c.updated_at),
-        "source": c.source, "notification_no": c.notification_no,
+        "source": c.source, "notification_no": c.notification_no or _first_notification(c),
+        "notification_count": len(c.tafe_notifications) if c.group_key else (1 if c.notification_no else 0),
         "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
         "repeat": complaint_repeat(object_session(c), c) if object_session(c) else None,
     }

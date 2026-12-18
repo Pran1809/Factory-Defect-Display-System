@@ -27,6 +27,8 @@ export default function TafePanel({ detail, onDetail }) {
     } catch (e) { toast(e.message, 'error') } finally { setBusy('') }
   }
 
+  if (t.grouped) return <GroupedTafe t={t} busy={busy} act={act} locked={locked} conflicts={conflicts} />
+
   return (
     <section className="panel tafe-panel">
       <div className="panel-title-row">
@@ -101,6 +103,114 @@ export default function TafePanel({ detail, onDetail }) {
           ))}
         </details>
       )}
+    </section>
+  )
+}
+
+const GROUP_FIELDS = ['plant', 'inspection_date', 'part_name', 'batch_number']
+const GROUP_LABELS = { inspection_date: 'Latest notification date', plant: 'Plants', batch_number: 'Lot nos.' }
+
+function LockCell({ k, locked, busy, act }) {
+  return locked.has(k)
+    ? <span className="lock"><span className="pill pill-muted" title="You edited this field. Syncs keep your value.">Edited, kept</span>
+        <button className="link-btn" disabled={!!busy} onClick={() => act('use-tafe', k, 'TAFE value restored')}>Use TAFE value</button></span>
+    : <span className="muted small">Follows TAFE</span>
+}
+
+/** A complaint made by the weekly sync: one part number, up to 3 defects, each with the TAFE reports counted in it. */
+function GroupedTafe({ t, busy, act, locked, conflicts }) {
+  return (
+    <section className="panel tafe-panel">
+      <div className="panel-title-row">
+        <h2>From TAFE Channel</h2>
+        <span className="muted small">Last synced {fmtDateTime(t.synced_at)}</span>
+      </div>
+      <div className="pill-row">
+        <span className="pill pill-neutral">{t.notification_count} notification{t.notification_count === 1 ? '' : 's'}, grouped by part number</span>
+        {t.status && <span className="pill pill-amber">{t.status}</span>}
+        {t.expires_at && <span className="pill pill-muted" title="TAFE complaints leave the TV after this date (archived, can be restored)">On the TV until {fmtDate(t.expires_at)}</span>}
+      </div>
+
+      {conflicts.length > 0 && (
+        <div className="callout callout-amber">
+          <strong>TAFE changed {conflicts.length === 1 ? 'a field' : 'fields'} you had edited.</strong> Your text is still used. Choose for each:
+          {conflicts.map(([k, c]) => (
+            <div key={k} className="conflict">
+              <div><strong>{t.labels[k] || k}</strong>: TAFE now says “{show(c.tafe)}”</div>
+              <div className="callout-actions">
+                <button className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => act('use-tafe', k, 'TAFE value used')}>Use TAFE value</button>
+                <button className="btn btn-sm" disabled={!!busy} onClick={() => act('keep-mine', k, 'Your value kept')}>Keep mine</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <table className="kv-table">
+        <thead><tr><th>Field</th><th>TAFE says (all reports)</th><th><span className="sr-only">State</span></th></tr></thead>
+        <tbody>
+          {GROUP_FIELDS.filter((k) => k in t.values).map((k) => (
+            <tr key={k}>
+              <th scope="row">{GROUP_LABELS[k] || t.labels[k] || k}</th>
+              <td>{k === 'inspection_date' ? fmtDate(t.values[k]) : show(t.values[k])}</td>
+              <td><LockCell k={k} locked={locked} busy={busy} act={act} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {t.issues.map((i) => (
+        <div key={i.part_id} className="tafe-issue">
+          <h3>Defect {i.number} <span className="muted small">· reported {i.occurrences} time{i.occurrences === 1 ? '' : 's'}{i.values['part.quantity_rejected'] != null ? ` · ${i.values['part.quantity_rejected']} rejected in total` : ''}</span></h3>
+          <table className="kv-table">
+            <tbody>
+              {['part.description', 'part.quantity_rejected'].filter((k) => k in i.values).map((k) => (
+                <tr key={k}>
+                  <th scope="row">{t.labels[k] || k}</th>
+                  <td>{show(i.values[k])}</td>
+                  <td><LockCell k={`${k}@${i.part_id}`} locked={locked} busy={busy} act={act} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {i.description_estimated && (
+            <div className="callout callout-amber">
+              <strong>TAFE has not given the defect text yet.</strong> The description is the AI's probable defect
+              {i.estimate?.confidence ? ` (${i.estimate.confidence} confidence)` : ''}.{i.estimate?.reason ? ` ${i.estimate.reason}` : ''} Check it before publishing.
+            </div>
+          )}
+          {i.ai_warnings?.length > 0 && <ul className="checklist">{i.ai_warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
+          <div className="table-wrap">
+            <table className="table small">
+              <thead><tr><th>Notification</th><th>Date</th><th>Plant</th><th>Qty</th><th>TIPS</th><th>Status</th></tr></thead>
+              <tbody>
+                {i.notifications.map((n) => (
+                  <tr key={n.notification_no}>
+                    <td data-label="Notification">{n.notification_no}</td><td data-label="Date">{fmtDate(n.notification_date)}</td>
+                    <td data-label="Plant">{show(n.plant_code)}</td><td data-label="Qty">{show(n.qty)}</td>
+                    <td data-label="TIPS">{show(n.tips_level)}</td><td data-label="Status">{show(n.status)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {i.notifications.some((n) => Object.keys(n.detail?.fields || {}).length) && (
+            <details className="tafe-rca">
+              <summary>What your team has entered on TAFE (root cause, CAPA)</summary>
+              {i.notifications.filter((n) => Object.keys(n.detail?.fields || {}).length).map((n) => (
+                <dl key={n.notification_no} className="kv">
+                  <div><dt>Notification</dt><dd>{n.notification_no}</dd></div>
+                  {Object.entries(n.detail.fields).map(([k, v]) => <div key={k}><dt>{ROOT_LABELS[k] || k}</dt><dd className="prewrap">{v}</dd></div>)}
+                </dl>
+              ))}
+            </details>
+          )}
+        </div>
+      ))}
+      <p className="muted small">Editing a field locks it: later syncs keep your value and tell you here if TAFE changes it. A new issue for this part is added here as another defect (up to 3) and takes the complaint off the TV until you publish it again.</p>
+      <button className="btn btn-sm" disabled={!!busy} onClick={() => act('ai', null, 'Tidied with AI; Hindi and Tamil written')}>
+        {busy === 'ainull' ? 'Working…' : 'Tidy with AI and write Hindi / Tamil again'}
+      </button>
     </section>
   )
 }

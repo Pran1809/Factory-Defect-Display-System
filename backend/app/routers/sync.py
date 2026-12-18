@@ -14,8 +14,10 @@ from ..models import SyncRun
 from ..security import require_admin
 from ..services.tafe_sync import (
     LARGE_SYNC_DAYS, RangeError, SyncBusy, busy_run, check_range, execute, now_ist, preview, reopen_failed, run_json,
-    scheduled_tick, start_manual, yesterday_ist,
+    next_scheduled, scheduled_tick, start_manual, weekday_number, yesterday_ist,
 )
+
+WEEKDAY_NAMES = {0: "Monday", 1: "Tuesday", 2: "Wednesday", 3: "Thursday", 4: "Friday", 5: "Saturday", 6: "Sunday"}
 from ..services.translator import ai_status
 from .common import err
 
@@ -37,7 +39,13 @@ def sync_status(db: Session = Depends(get_db), admin=Depends(require_admin)):
     return {
         "configured": s.tafe_configured, "tafe_url": s.tafe_url, "plants": s.tafe_plant_list,
         "company": s.tafe_company, "sync_days": s.tafe_sync_days,
-        "schedule_scope": "yesterday", "schedule_day": yesterday_ist().isoformat(),
+        "schedule_scope": "weekly" if weekday_number(s.tafe_sync_weekday) is not None else "yesterday",
+        "schedule_day": yesterday_ist().isoformat(),
+        "weekday": WEEKDAY_NAMES.get(weekday_number(s.tafe_sync_weekday)),
+        "weekly_days": s.tafe_weekly_days,
+        "next_run": (lambda t: t.isoformat(timespec="minutes") if t else None)(next_scheduled()),
+        "issues_per_complaint": s.tafe_issues_per_complaint, "expiry_days": s.tafe_expiry_days,
+        "group_with_ai": s.tafe_group_with_ai,
         "times": [t.strip() for t in s.tafe_sync_times.split(",") if t.strip()],
         "where": "vercel" if on_vercel() else "pc", "scheduler_on": (s.tafe_scheduler and not on_vercel()),
         "cron_secret_set": bool(s.cron_secret), "auto_ai": s.tafe_auto_ai, "ai": ai_status(),

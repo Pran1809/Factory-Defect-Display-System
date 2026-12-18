@@ -99,6 +99,10 @@ class Complaint(TimestampMixin, Base):
     locked_fields: Mapped[str | None] = mapped_column(Text)        # JSON list: fields a person edited (sync keeps them)
     tafe_conflicts: Mapped[str | None] = mapped_column(LongText)   # JSON: TAFE changed a locked field -> decide
     tafe_synced_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Weekly sync (16/12/2026 plan): complaints made by the sync are grouped per part number (group_key); each of
+    # their defects is one issue with its own TAFE values. A published TAFE complaint leaves the TV at expires_at.
+    group_key: Mapped[str | None] = mapped_column(String(100), index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     status_code: Mapped[str] = mapped_column(
         String(20), ForeignKey("publication_statuses.code"), nullable=False, default=DRAFT
@@ -126,9 +130,19 @@ class Complaint(TimestampMixin, Base):
     events: Mapped[list["PublicationEvent"]] = relationship(
         back_populates="complaint", cascade="all, delete-orphan", order_by="PublicationEvent.id",
     )
-    tafe_notification: Mapped["TafeNotification | None"] = relationship(
-        primaryjoin="Complaint.id == foreign(TafeNotification.complaint_id)", uselist=False, viewonly=True,
+    tafe_notifications: Mapped[list["TafeNotification"]] = relationship(
+        primaryjoin="Complaint.id == foreign(TafeNotification.complaint_id)", viewonly=True,
+        order_by="TafeNotification.id",
     )
+
+    @property
+    def tafe_notification(self) -> "TafeNotification | None":
+        """The ONE notification of a complaint made per notification (before the weekly grouping); None for a
+        grouped complaint (it has one per counted report: see tafe_notifications)."""
+        if self.group_key:
+            return None
+        rows = self.tafe_notifications
+        return next((n for n in rows if n.notification_no == self.notification_no), rows[0] if rows else None)
 
     def media_for(self, part_id: int | None) -> list["MediaAttachment"]:
         """Media of one defective part, or the complaint-level (general) media when part_id is None."""
@@ -237,6 +251,10 @@ class DefectivePart(TimestampMixin, Base):
     quantity_rejected: Mapped[int | None] = mapped_column(Integer)
     # JSON {"hi"|"ta": {"code", "message", "hash", "attempts", "at"}}: the last failed AI translation per language
     translation_errors: Mapped[str | None] = mapped_column(Text)
+    # Grouped TAFE complaints only: what TAFE said for this issue (same keys as Complaint.tafe_values' part.* keys
+    # plus the counted notifications) and how many notifications reported it. NULL for every other part.
+    tafe_values: Mapped[str | None] = mapped_column(LongText)
+    occurrences: Mapped[int | None] = mapped_column(Integer)
 
     complaint: Mapped[Complaint] = relationship(back_populates="parts")
     translations: Mapped[list["TamilTranslation"]] = relationship(
@@ -328,6 +346,7 @@ class TafeNotification(TimestampMixin, Base):
     __table_args__ = (
         Index("ix_tafe_notif_part", "part_number"),
         Index("ix_tafe_notif_date", "notification_date"),
+        Index("ix_tafe_notif_complaint", "complaint_id"),
         MYSQL_ARGS,
     )
 
@@ -352,6 +371,8 @@ class TafeNotification(TimestampMixin, Base):
     details_error: Mapped[str | None] = mapped_column(String(300))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)
     complaint_id: Mapped[int | None] = mapped_column(ForeignKey("complaints.id", ondelete="SET NULL"))
+    part_id: Mapped[int | None] = mapped_column(ForeignKey("defective_parts.id", ondelete="SET NULL",
+                                                           name="fk_tafe_notif_part"))
 
 
 class SyncRun(Base):

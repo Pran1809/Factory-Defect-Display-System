@@ -125,16 +125,16 @@ def test_retry_keeps_one_outcome_per_notification(admin, tafe):
 
 
 def test_failed_to_save_is_counted_apart_from_skips(admin, tafe, monkeypatch):
-    from app.services import tafe_sync
-    real = tafe_sync.apply_notification
+    from app.services import tafe_groups
+    real = tafe_groups.place
     day = date(2029, 5, 14)
-    tafe.tips1 = [row("4090000201", day, "1000"), row("4090000202", day, "1000")]
+    tafe.tips1 = [row("4090000201", day, "1000"), row("4090000202", day, "1000")]   # two parts: two complaints
 
-    def apply(db, n, *args):
-        if n.notification_no == "4090000202":
+    def place(db, key, notes, stats):
+        if any(n.notification_no == "4090000202" for n in notes):
             raise ValueError("bad value")
-        return real(db, n, *args)
-    monkeypatch.setattr(tafe_sync, "apply_notification", apply)
+        return real(db, key, notes, stats)
+    monkeypatch.setattr(tafe_groups, "place", place)
     run = sync(admin, day)
     s = run["stats"]
     assert (s["complaints_created"], s["complaints_failed"], s["complaints_skipped"], s["skipped_reasons"]) == (1, 1, 0, {})

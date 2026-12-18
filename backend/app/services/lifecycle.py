@@ -172,6 +172,11 @@ def change_status(db: Session, c: Complaint, new_status: str, admin_id: int | No
     c.status_code = new_status
     if new_status == PUBLISHED:
         c.published_at = now
+        if c.source == "tafe":         # TAFE complaints leave the TV after TAFE_EXPIRY_DAYS (0: never)
+            from datetime import timedelta
+            from ..config import get_settings
+            days = get_settings().tafe_expiry_days
+            c.expires_at = now + timedelta(days=days) if days else None
     elif new_status == UNPUBLISHED:
         c.unpublished_at = now
     elif new_status == ARCHIVED:
