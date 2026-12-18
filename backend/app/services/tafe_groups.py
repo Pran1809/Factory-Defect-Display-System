@@ -212,6 +212,7 @@ def place(db: Session, key: str, notes: list[TafeNotification], stats: dict) -> 
     parts = {p.id: (c, p) for c in targets for p in c.parts}
     touched: dict[int, Complaint] = {}
     fresh: set[int] = set()
+    new_parts: set[int] = set()
     new_groups: dict[str, list[TafeNotification]] = {}
     for no, lab in labels.items():
         n = by_no[no]
@@ -243,6 +244,7 @@ def place(db: Session, key: str, notes: list[TafeNotification], stats: dict) -> 
         part.tafe_values = jdump({"_lead": lead.notification_no, "_ai_pending": bool(text)})
         home.parts.append(part)
         db.flush()
+        new_parts.add(part.id)
         for n in group:
             n.complaint_id, n.part_id = home.id, part.id
         if home.id not in fresh:
@@ -252,6 +254,8 @@ def place(db: Session, key: str, notes: list[TafeNotification], stats: dict) -> 
         stats["issues_added"] = stats.get("issues_added", 0) + 1
         stats["repeats_merged"] = stats.get("repeats_merged", 0) + len(group) - 1
     db.flush()
+    stats.setdefault("_made_parts", []).extend(sorted(new_parts))
+    stats.setdefault("_made_complaints", []).extend(sorted(fresh))
     return list(touched.values()), fresh
 
 
@@ -356,3 +360,18 @@ def is_unchanged(c: Complaint, n: TafeNotification) -> bool:
 
 
 LABELS.setdefault("part.occurrences", "Times reported")
+
+
+def grouping_totals(db: Session, outcomes: dict, made_complaints, made_parts) -> dict:
+    """The run's grouping figures from its FINAL outcomes (a notification whose last outcome is not "created" - for
+    example its complaint was deleted before a retry - is not counted): new complaints and new defects made by this
+    run that still hold such notifications, and the repeats counted into a defect."""
+    nos = [no for no, o in outcomes.items() if o == "created"]
+    rows = []
+    for i in range(0, len(nos), 500):
+        rows += db.execute(select(TafeNotification.complaint_id, TafeNotification.part_id).where(
+            TafeNotification.notification_no.in_(nos[i:i + 500]), TafeNotification.part_id.is_not(None))).all()
+    made_c, made_p = set(made_complaints or []), set(made_parts or [])
+    new_c = len({c for c, _ in rows} & made_c)
+    new_p = len({p for _, p in rows} & made_p)
+    return {"complaints_new": new_c, "issues_added": new_p, "repeats_merged": max(0, len(rows) - new_p)}

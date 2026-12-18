@@ -413,6 +413,18 @@ function PreviewCard({ preview: p, onClose }) {
 
 function RunCard({ run, live }) {
   const s = run.stats || {}
+  const toast = useToast()
+  const [restoring, setRestoring] = useState(false)
+  const [restored, setRestored] = useState(null)
+  const deleted = s.skipped_reasons?.deleted || 0
+  const restore = async () => {
+    setRestoring(true)
+    try {
+      const r = await api(`/api/admin/sync/runs/${run.id}/restore-deleted`, { method: 'POST' })
+      setRestored(r)
+      toast(r.restored ? `${r.restored} notification(s) may become complaints again. Run Sync now for ${fmtDay(r.date_from)} – ${fmtDay(r.date_to)}.` : 'Nothing to bring back.')
+    } catch (e) { toast(e.message, 'error') } finally { setRestoring(false) }
+  }
   const pct = run.units_total ? Math.round((100 * run.units_done) / run.units_total) : 0
   const took = seconds(run.started_at, run.finished_at || run.heartbeat_at)
   const searches = (run.steps || []).filter((x) => x.kind === 'tips' || x.kind === 'resp')
@@ -454,6 +466,14 @@ function RunCard({ run, live }) {
         </p>
         <ComplaintOutcome step={complaintStep(run)} />
       </>}
+      {!live && deleted > 0 && ['done', 'incomplete', 'failed'].includes(run.status) && (
+        <div className="callout callout-amber">
+          {restored
+            ? <><strong>{restored.restored} notification(s) allowed again.</strong> Use <strong>Sync now</strong> with the dates {fmtDay(restored.date_from)} – {fmtDay(restored.date_to)} to make their complaints (grouped by part number, as drafts).</>
+            : <><strong>{deleted} notification(s) were skipped because their complaint had been deleted on purpose.</strong> Deleting a TAFE complaint stops the sync from making it again. If that was not meant, let the sync bring them back.
+                <div className="callout-actions"><button className="btn btn-sm" disabled={restoring} onClick={restore}>{restoring ? 'Working…' : 'Let the sync bring them back'}</button></div></>}
+        </div>
+      )}
       {run.problems?.length > 0 && <ul className="checklist">{run.problems.map((p, i) => <li key={i}><strong>{p.unit}:</strong> {p.message}</li>)}</ul>}
       <pre className="log">{(run.log || []).join('\n')}</pre>
     </section>

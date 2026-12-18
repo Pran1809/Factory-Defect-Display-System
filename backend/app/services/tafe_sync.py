@@ -465,6 +465,11 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
                 prog["outcomes"] = merge_outcomes(prog.get("outcomes", {}), res.pop("outcomes"))
                 complete = res.pop("complete", True)
                 results[str(i)] = res
+                # grouping figures of the whole run, from its final outcomes (consistent after a retry)
+                from .tafe_groups import grouping_totals
+                for k in ("_made_complaints", "_made_parts"):
+                    prog[k] = sorted(set(prog.get(k, [])) | set(stats.pop(k, [])))
+                stats.update(grouping_totals(db, prog["outcomes"], prog["_made_complaints"], prog["_made_parts"]))
                 if not complete:
                     save()
                     raise OutOfTime()
@@ -955,17 +960,36 @@ def _unit_complaints(db, run, stats, note, deadline=None) -> dict:
 
 def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
     """True when every complaint of THIS run's notifications that waits for AI was processed (False: out of time,
-    continue later). Complaints of other dates are left alone."""
+    continue later). Complaints of other dates are left alone.
+
+    Each complaint is handled on its own: if one is deleted by a person while the sync works on it (or anything
+    else goes wrong for it), it is skipped with a note in the log and the other complaints go on."""
     from .translator import ai_status
     if not ai_status()["available"]:
         note("AI steps skipped: AI is not available (check ANTHROPIC_API_KEY / AI_TRANSLATION_ENABLED)")
         return True
-    ids = [n.complaint_id for n in _scope_rows(db, run) if n.complaint_id]
-    rows = []
-    for part in _chunks(ids):
-        rows += db.execute(select(Complaint).where(Complaint.id.in_(part), Complaint.source == TAFE)
-                           .options(selectinload(Complaint.parts))).scalars().all()
+    ids = sorted({n.complaint_id for n in _scope_rows(db, run) if n.complaint_id})
     progress = progress or (lambda text: None)
+
+    def current() -> list:
+        """This run's complaints as they are NOW (one deleted meanwhile is simply not there any more)."""
+        out = []
+        for part in _chunks(ids):
+            out += db.execute(select(Complaint).where(Complaint.id.in_(part), Complaint.source == TAFE)
+                              .options(selectinload(Complaint.parts))).scalars().all()
+        return out
+
+    def guarded(cid: int, work):
+        """Run one complaint's AI work. Returns (ok, result)."""
+        try:
+            return True, work()
+        except Exception as e:  # noqa: BLE001 - one complaint must never stop the sync
+            db.rollback()
+            gone = db.get(Complaint, cid) is None
+            why = "it was deleted during the sync" if gone else f"{type(e).__name__}: {str(e)[:120]}"
+            log.warning("sync %s: AI step skipped complaint %s (%s)", run.run_key, cid, why)
+            note(f"AI: complaint {cid} skipped: {why}")
+            return False, None
 
     def translate_pass() -> bool:
         """Hindi and Tamil for this run's complaints whose English is new or changed (mode permitting). A
@@ -974,18 +998,27 @@ def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
         from .translation_settings import auto_generate
         if not auto_generate(db):
             return True
-        todo = [c for c in rows if any(needs_translation(c, p, lg) for p in c.parts for lg in ("hi", "ta"))]
-        for k, c in enumerate(todo):
+        rows = current()
+        done = 0
+        for k, c in enumerate(rows):
             if deadline is not None and deadline - time.monotonic() < 60:
                 db.commit()
                 return False
-            progress(f"AI: Hindi and Tamil {k + 1} of {len(todo)}")
-            for w in auto_translate(db, c, None, None):
-                note(f"{c.complaint_code}: {w}")
-            db.commit()
-        if todo:
-            stats["translated"] = stats.get("translated", 0) + len(todo)
-            note(f"AI: Hindi and Tamil written for {len(todo)} complaint(s)")
+            cid = c.id
+
+            def work(c=c):
+                if not any(needs_translation(c, p, lg) for p in c.parts for lg in ("hi", "ta")):
+                    return None
+                progress(f"AI: Hindi and Tamil for {c.complaint_code}")
+                for w in auto_translate(db, c, None, None):
+                    note(f"{c.complaint_code}: {w}")
+                db.commit()
+                return True
+            ok, did = guarded(cid, work)
+            done += bool(ok and did)
+        if done:
+            stats["translated"] = stats.get("translated", 0) + done
+            note(f"AI: Hindi and Tamil written for {done} complaint(s)")
         return True
 
     if not get_settings().tafe_auto_ai:        # only the translations
@@ -993,53 +1026,71 @@ def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
     if get_settings().ai_estimate_description:
         from .description_estimate import estimate_for_complaint, needs_estimate
         made = 0
-        for c in rows:
-            if not needs_estimate(c):
-                continue
+        for c in current():
             if deadline is not None and deadline - time.monotonic() < 90:
                 return False
-            progress(f"AI: probable description for {c.complaint_code}")
-            warnings = estimate_for_complaint(db, c)
-            db.commit()
-            made += 1
-            for w in warnings:
-                note(f"{c.complaint_code}: {w}")
+            cid = c.id
+
+            def work(c=c):
+                if not needs_estimate(c):
+                    return False
+                progress(f"AI: probable description for {c.complaint_code}")
+                for w in estimate_for_complaint(db, c):
+                    note(f"{c.complaint_code}: {w}")
+                db.commit()
+                return True
+            ok, did = guarded(cid, work)
+            made += bool(ok and did)
         if made:
             stats["estimated"] = stats.get("estimated", 0) + made
             note(f"AI: {made} probable defect description(s) written from history (TAFE text not available)")
     # Descriptions written by the older one-sentence prompts: rewrite them with the fuller explanation
     from .tafe_complaints import mark_upgrade, needs_upgrade
-    for c in rows:
-        if needs_upgrade(c):
-            mark_upgrade(c)
+    for c in current():
+        guarded(c.id, lambda c=c: mark_upgrade(c) if needs_upgrade(c) else None)
+    db.commit()
     if get_settings().ai_estimate_description:
         from .description_estimate import estimate_for_complaint, needs_upgrade as estimate_upgrade
         redone = 0
-        for c in rows:
-            if not estimate_upgrade(c):
-                continue
+        for c in current():
             if deadline is not None and deadline - time.monotonic() < 90:
                 db.commit()
                 return False
-            for w in estimate_for_complaint(db, c, upgrade=True):
-                note(f"{c.complaint_code}: {w}")
-            db.commit()
-            redone += 1
+            cid = c.id
+
+            def work(c=c):
+                if not estimate_upgrade(c):
+                    return False
+                for w in estimate_for_complaint(db, c, upgrade=True):
+                    note(f"{c.complaint_code}: {w}")
+                db.commit()
+                return True
+            ok, did = guarded(cid, work)
+            redone += bool(ok and did)
         if redone:
             note(f"AI: {redone} probable description(s) rewritten with a fuller explanation")
     db.commit()
-    waiting = [c for c in rows if needs_ai(c)]
-    for k, c in enumerate(waiting):
+    tidied = 0
+    for c in current():
         if deadline is not None and deadline - time.monotonic() < 60:
             return False
-        progress(f"AI: tidying and translating {k + 1} of {len(waiting)}")
-        warnings = ai_process(db, c)
-        db.commit()
-        stats["ai_done"] = stats.get("ai_done", 0) + 1
-        for w in warnings:
-            note(f"{c.complaint_code}: {w}")
-    if waiting:
-        note(f"AI: {len(waiting)} complaint(s) tidied and translated")
+        cid = c.id
+
+        def work(c=c):
+            if not needs_ai(c):
+                return False
+            progress(f"AI: tidying and translating {c.complaint_code}")
+            warnings = ai_process(db, c)
+            db.commit()
+            for w in warnings:
+                note(f"{c.complaint_code}: {w}")
+            return True
+        ok, did = guarded(cid, work)
+        if ok and did:
+            tidied += 1
+            stats["ai_done"] = stats.get("ai_done", 0) + 1
+    if tidied:
+        note(f"AI: {tidied} complaint(s) tidied and translated")
     if not translate_pass():
         return False
     return True

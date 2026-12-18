@@ -389,3 +389,91 @@ def test_the_weekly_auto_sync_end_to_end(admin, tafe):
     status = admin.get("/api/admin/sync/status", headers=H).json()
     assert status["schedule_scope"] == "weekly" and status["weekday"] == "Sunday" and status["times"] == ["17:00"]
     assert status["weekly_days"] == 8 and status["issues_per_complaint"] == 3 and status["expiry_days"] == 21
+
+
+# ---------------------------------------------------------------- 18/12 live run: complaints deleted during a sync
+
+def test_ai_step_skips_a_complaint_deleted_while_it_runs(step, monkeypatch):
+    """Live case: an admin deleted a complaint while the AI step worked on it -> the run crashed (StaleDataError).
+    Now that complaint is skipped with a note and the others are processed."""
+    from sqlalchemy import delete
+    from app.config import get_settings
+    from app.db import SessionLocal
+    from app.models import Complaint
+    from app.services import tafe_complaints, tafe_sync, translation_settings
+    nos = ["5670000001", "5670000002"]
+    step("w-del-ai", lambda db: (_n(db, nos[0], "GW-9A", "Weld leak"), _n(db, nos[1], "GW-9B", "Dent on bend")), nos)
+    victim = complaints_for("GW-9A")[0]["id"]
+    monkeypatch.setattr(get_settings(), "tafe_auto_ai", True)
+    monkeypatch.setattr(get_settings(), "ai_estimate_description", False)
+    monkeypatch.setattr(translation_settings, "auto_generate", lambda db: False)
+    done = []
+
+    def ai_process(db, c, translate=True):
+        if c.id == victim:                       # a person deletes it at this very moment
+            with SessionLocal() as other:
+                other.execute(delete(Complaint).where(Complaint.id == victim))
+                other.commit()
+            c.parts[0].description = "tidied"
+            db.flush()                           # -> StaleDataError, as on 18/12
+        done.append(c.id)
+        return []
+    monkeypatch.setattr(tafe_sync, "ai_process", ai_process)
+    monkeypatch.setattr(tafe_sync, "needs_ai", lambda c: True)
+    monkeypatch.setattr("app.services.translator.ai_status", lambda: {"available": True})
+    with SessionLocal() as db:
+        run = tafe_sync.create_run(db, "w-del-ai-run", "manual", RUN_DAY, RUN_DAY, ["1000"])
+        prog = json.loads(run.progress)
+        prog["seen"] = nos
+        run.progress = json.dumps(prog)
+        db.commit()
+        lines = []
+        assert tafe_sync._unit_ai(db, run, {}, lines.append, None) is True     # finished, not crashed
+        run.status = "done"
+        db.commit()
+    assert done == [complaints_for("GW-9B")[0]["id"]]                       # the other complaint was processed
+    assert any(f"complaint {victim} skipped: it was deleted during the sync" in x for x in lines)
+
+
+def test_grouping_figures_come_from_the_final_outcomes():
+    """After a retry the summary showed '0 created' next to '3 new complaints': the figures now follow the final
+    outcome of every notification."""
+    from app.db import SessionLocal
+    from app.services.tafe_groups import grouping_totals
+    with SessionLocal() as db:
+        from app.models import TafeNotification
+        gw1 = complaints_for("GW-1")[0]
+        nos = ["5610000001", "5610000002", "5610000003"]   # one complaint: leak x2 + thread
+        parts = {p["id"] for p in gw1["parts"][:2]}
+        made = grouping_totals(db, {no: "created" for no in nos}, [gw1["id"]], parts)
+        assert made == {"complaints_new": 1, "issues_added": 2, "repeats_merged": 1}
+        later = grouping_totals(db, {no: "deleted" for no in nos}, [gw1["id"]], parts)   # deleted before a retry
+        assert later == {"complaints_new": 0, "issues_added": 0, "repeats_merged": 0}
+
+
+def test_deleted_complaints_can_be_allowed_back(step, admin):
+    from app.db import SessionLocal
+    from app.models import SyncRun, TafeNotification
+    from app.services import tafe_sync
+    no = "5680000001"
+    step("w-back-1", lambda db: _n(db, no, "GW-10", "Burr at pipe end"), [no])
+    (c,) = complaints_for("GW-10")
+    assert admin.delete(f"/api/admin/complaints/{c['id']}", headers=H).status_code == 200
+    r, _ = step("w-back-2", lambda db: None, [no])
+    assert r["skipped"] == {"deleted": 1}                                     # deleted on purpose: not made again
+    with SessionLocal() as db:                                                # the run that skipped it
+        run = tafe_sync.create_run(db, "w-back-run", "manual", DAY, DAY, ["1000"])
+        prog = json.loads(run.progress)
+        prog["outcomes"] = {no: "deleted"}
+        run.progress = json.dumps(prog)
+        run.status = "done"
+        db.commit()
+        rid = run.id
+    res = admin.post(f"/api/admin/sync/runs/{rid}/restore-deleted", headers=H)
+    assert res.status_code == 200 and res.json()["restored"] == 1 and res.json()["notification_nos"] == [no]
+    with SessionLocal() as db:
+        assert "_dismissed" not in json.loads(db.query(TafeNotification).filter_by(notification_no=no).one().detail or "{}")
+        assert any("may become complaints again" in line for line in (db.get(SyncRun, rid).log or "").splitlines())
+    r, _ = step("w-back-3", lambda db: None, [no])
+    assert r["created"] == 1 and len(complaints_for("GW-10")) == 1          # made again, once
+    assert admin.post(f"/api/admin/sync/runs/{rid}/restore-deleted", headers=H).json()["restored"] == 0

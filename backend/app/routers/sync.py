@@ -157,6 +157,34 @@ def sync_continue(run_id: int, db: Session = Depends(get_db), admin=Depends(requ
     return run_json(run)
 
 
+@router.post("/api/admin/sync/runs/{run_id}/restore-deleted")
+def sync_restore_deleted(run_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """The run skipped notifications because their complaints had been deleted on purpose: allow the sync to make
+    complaints for them again (the next sync of those dates does). Nothing else is changed; nothing is created here."""
+    from ..models import TafeNotification
+    from ..services.tafe_complaints import jdump, jload
+    from ..services.tafe_sync import _log
+    run = db.get(SyncRun, run_id)
+    if not run:
+        err(404, "not_found", "Sync run not found.")
+    if busy_run(db):
+        err(409, "sync_busy", "A TAFE sync is running. Try again when it has finished.")
+    nos = [no for no, o in jload(run.progress, {}).get("outcomes", {}).items() if o == "deleted"]
+    restored = []
+    for i in range(0, len(nos), 500):
+        for n in db.execute(select(TafeNotification).where(TafeNotification.notification_no.in_(nos[i:i + 500]))).scalars():
+            d = jload(n.detail, {})
+            if d.pop("_dismissed", None):
+                n.detail = jdump(d) if d else None
+                restored.append(n.notification_no)
+    if restored:
+        _log(run, f"{len(restored)} notification(s) whose complaint had been deleted may become complaints again "
+                  f"(allowed by {admin.username}); the next sync of these dates makes them")
+    db.commit()
+    return {"restored": len(restored), "notification_nos": sorted(restored),
+            "date_from": run.date_from.isoformat(), "date_to": run.date_to.isoformat()}
+
+
 @router.get("/api/admin/sync/runs")
 def sync_runs(limit: int = Query(20, ge=1, le=100), db: Session = Depends(get_db), admin=Depends(require_admin)):
     runs = db.execute(select(SyncRun).order_by(SyncRun.id.desc()).limit(limit)).scalars().all()
