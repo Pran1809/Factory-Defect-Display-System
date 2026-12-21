@@ -263,7 +263,8 @@ def test_publishing_sets_three_weeks_for_tafe_and_none_for_manual(admin):
     assert admin.post(f"/api/admin/complaints/{c['id']}/publish", headers=H).status_code == 200
     (c,) = complaints_for("GW-4")
     left = c["expires_at"] - _now()
-    assert timedelta(days=20, hours=23) < left <= timedelta(days=21)
+    # MySQL DATETIME keeps whole seconds and ROUNDS, so the stored time can be up to half a second later
+    assert timedelta(days=20, hours=23) < left <= timedelta(days=21, seconds=1)
     m = new_complaint(admin).json()
     admin.post(f"/api/admin/complaints/{m['id']}/publish", headers=H)
     assert detail(admin, m["id"])["status"] == "published"
@@ -479,7 +480,7 @@ def test_deleted_complaints_can_be_allowed_back(step, admin):
     assert admin.post(f"/api/admin/sync/runs/{rid}/restore-deleted", headers=H).json()["restored"] == 0
 
 
-# ---------------------------------------------------------------- TAFE complaints nobody published: deleted
+# ---------------------------------------------------------------- TAFE complaints nobody published: ARCHIVED (never deleted)
 
 def _age(cid, days):
     """Make the complaint's last change `days` days old."""
@@ -491,24 +492,66 @@ def _age(cid, days):
         db.commit()
 
 
-def test_a_draft_nobody_published_for_a_week_is_deleted(step, admin):
+def _media_files(cid):
+    """(media rows, stored files that exist) of a complaint."""
+    from pathlib import Path
+    from app.config import get_settings
     from app.db import SessionLocal
-    from app.models import Complaint, TafeNotification
+    from app.models import MediaAttachment
+    with SessionLocal() as db:
+        rows = db.query(MediaAttachment).filter_by(complaint_id=cid).all()
+        names = [m.stored_filename for m in rows]
+    root = Path(get_settings().upload_path)
+    return len(names), sum((root / n).exists() for n in names)
+
+
+def test_a_draft_nobody_published_for_a_week_is_archived_with_everything_kept(step, admin):
+    from app.db import SessionLocal
+    from app.models import Complaint, PublicationEvent, TafeNotification
+    from .conftest import add_media, image_bytes
     no = "5690000001"
     step("w-stale-1", lambda db: _n(db, no, "GW-11", "Crack at weld"), [no])
     (c,) = complaints_for("GW-11")
-    assert detail(admin, c["id"])["delete_after"]                            # the warning date is shown
+    assert detail(admin, c["id"])["archive_after"]                           # the notice date is shown
+    part_id = c["parts"][0]["id"]
+    up = add_media(admin, c["id"], [("a.jpg", image_bytes(), "image/jpeg"), ("b.jpg", image_bytes(color=(1, 2, 3)), "image/jpeg")],
+                   part_id=part_id, label="defective")
+    assert up.status_code == 201, up.text
+    assert _media_files(c["id"]) == (2, 2)
     _age(c["id"], 6)
-    r, _ = step("w-stale-2", lambda db: None, [])
-    assert complaints_for("GW-11")                                            # 6 days: kept
+    step("w-stale-2", lambda db: None, [])
+    assert complaints_for("GW-11")[0]["status"] == "draft"                    # 6 days: untouched
     _age(c["id"], 7)
     r, stats = step("w-stale-3", lambda db: None, [])
-    assert complaints_for("GW-11") == [] and stats["drafts_deleted"] >= 1 and no in r["auto_deleted_nos"]
-    with SessionLocal() as db:                                                # not made again by itself
+    (a,) = complaints_for("GW-11")                                            # still there: archived, not deleted
+    assert a["id"] == c["id"] and a["status"] == "archived" and stats["drafts_archived"] >= 1
+    assert "drafts_deleted" not in stats and r["auto_deleted_nos"] == []
+    assert _media_files(c["id"]) == (2, 2)                                    # photos: rows AND files kept
+    assert a["parts"][0]["description"] == c["parts"][0]["description"]       # the text is kept
+    with SessionLocal() as db:
         n = db.query(TafeNotification).filter_by(notification_no=no).one()
-        assert json.loads(n.detail)["_dismissed"] is True and n.complaint_id is None
-    r, _ = step("w-stale-4", lambda db: None, [no])
-    assert r["skipped"] == {"deleted": 1}
+        assert n.complaint_id == c["id"] and not json.loads(n.detail or "{}").get("_dismissed")   # still linked
+        ev = db.query(PublicationEvent).filter_by(complaint_id=c["id"], action="auto_archived").one()
+        assert ev.to_status == "archived" and ev.admin_id is None and "Nothing was deleted" in ev.note
+        assert db.query(PublicationEvent).filter_by(complaint_id=c["id"], action="created_from_tafe").count() == 1  # history kept
+    r, _ = step("w-stale-4", lambda db: None, [no])                          # TAFE lists it again: not made twice
+    assert len(complaints_for("GW-11")) == 1 and r["created"] == 0
+
+    # Sync page: shown under Archived, with the reason; restored from there
+    lst = admin.get("/api/admin/sync/complaints?state=archived", headers=H).json()
+    row = next(x for x in lst["items"] if x["id"] == c["id"])
+    assert row["state"] == "archived" and row["archive_reason"] == "not published in time" and row["can_restore"]
+    assert row["media"] == 2 and row["notifications"] == 1 and lst["counts"]["archived"] >= 1
+    res = admin.post(f"/api/admin/complaints/{c['id']}/restore", headers=H)
+    assert res.status_code == 200 and res.json()["status"] == "unpublished"    # restored, NOT straight onto the TV
+    assert _media_files(c["id"]) == (2, 2)
+    pend = admin.get("/api/admin/sync/complaints?state=pending", headers=H).json()
+    (row,) = [x for x in pend["items"] if x["id"] == c["id"]]
+    assert date.fromisoformat(row["archive_after"]) > date.today()             # a fresh period starts
+    r, _ = step("w-stale-5", lambda db: None, [])                             # so the next sync leaves it alone
+    assert complaints_for("GW-11")[0]["status"] == "unpublished"
+    with SessionLocal() as db:
+        assert db.get(Complaint, c["id"]).status_code == "unpublished"
 
 
 def test_a_new_report_gives_a_draft_another_week(step):
@@ -518,10 +561,10 @@ def test_a_new_report_gives_a_draft_another_week(step):
     _age(c["id"], 9)                                                          # old, but TAFE reports it again now
     r, _ = step("w-renew-2", lambda db: _n(db, nos[1], "GW-12", "Paint peeling off"), nos[1:])
     (c,) = complaints_for("GW-12")
-    assert c["parts"][0]["occurrences"] == 2                                  # kept, with the new report
+    assert c["parts"][0]["occurrences"] == 2 and c["status"] == "draft"       # kept active, with the new report
 
 
-def test_unpublished_tafe_complaints_go_too_but_manual_and_published_ones_stay(step, admin):
+def test_unpublished_tafe_complaints_are_archived_too_but_manual_and_published_ones_stay(step, admin):
     from app.db import SessionLocal
     from app.models import Complaint
     from .conftest import new_complaint
@@ -540,39 +583,54 @@ def test_unpublished_tafe_complaints_go_too_but_manual_and_published_ones_stay(s
     for cid in (t["id"], p["id"], manual):
         _age(cid, 30)
     step("w-off-2", lambda db: None, [])
-    assert complaints_for("GW-13") == []                                      # unpublished TAFE: deleted
-    assert complaints_for("GW-14")                                            # published: stays (expiry rule)
+    assert [x["status"] for x in complaints_for("GW-13")] == ["archived"]     # unpublished TAFE: archived, kept
+    assert complaints_for("GW-14")[0]["status"] == "published"                # published: stays (expiry rule)
     with SessionLocal() as db:
-        assert db.get(Complaint, manual) is not None                          # manual draft: never touched
+        assert db.get(Complaint, manual).status_code == "draft"               # manual draft: never touched
 
 
-def test_last_sundays_drafts_go_at_this_sundays_sync():
+def test_last_sundays_drafts_are_archived_at_this_sundays_sync():
     from app.models import DRAFT, Complaint
-    from app.services.tafe_groups import delete_after
+    from app.services.tafe_groups import archive_after
     sunday_1705_ist = datetime(2034, 6, 4, 11, 35)                            # UTC
     c = Complaint(source="tafe", status_code=DRAFT, updated_at=sunday_1705_ist, created_at=sunday_1705_ist)
-    assert delete_after(c) == date(2034, 6, 11)                               # the next Sunday, whatever the minute
-    assert delete_after(Complaint(source="manual", status_code=DRAFT, updated_at=sunday_1705_ist)) is None
+    assert archive_after(c) == date(2034, 6, 11)                              # the next Sunday, whatever the minute
+    assert archive_after(Complaint(source="manual", status_code=DRAFT, updated_at=sunday_1705_ist)) is None
 
 
-def test_the_restore_button_also_brings_back_auto_deleted_ones(step, admin):
+def test_sync_page_states_pending_published_expired_archived(step, admin):
+    """The Sync page list tells the four states apart; restore works for archived AND expired complaints."""
     from app.db import SessionLocal
-    from app.services import tafe_sync
-    no = "5690000031"
-    step("w-rb-1", lambda db: _n(db, no, "GW-15", "Weld porosity", day=DAY - timedelta(days=40)), [no])
-    (c,) = complaints_for("GW-15")
-    _age(c["id"], 10)
-    r, stats = step("w-rb-2", lambda db: None, [])
-    assert complaints_for("GW-15") == [] and no in r["auto_deleted_nos"]
-    with SessionLocal() as db:
-        run = tafe_sync.create_run(db, "w-rb-run", "manual", DAY, DAY, ["1000"])
-        prog = json.loads(run.progress)
-        prog["auto_deleted_nos"] = r["auto_deleted_nos"]
-        run.progress, run.status = json.dumps(prog), "done"
+    from app.models import Complaint
+    nos = ["5690000041", "5690000042", "5690000043", "5690000044"]
+    for no, part, text in zip(nos, ["GW-41", "GW-42", "GW-43", "GW-44"], ["Dent", "Scratch", "Rust", "Gap"]):
+        step(f"w-st-{no}", lambda db, no=no, part=part, text=text: _n(db, no, part, text), [no])
+    ids = {k: complaints_for(k)[0]["id"] for k in ("GW-41", "GW-42", "GW-43", "GW-44")}
+    for k in ("GW-42", "GW-43"):
+        assert admin.post(f"/api/admin/complaints/{ids[k]}/publish", headers=H).status_code == 200
+    assert admin.post(f"/api/admin/complaints/{ids['GW-44']}/archive", headers=H).status_code == 200   # by a person
+    with SessionLocal() as db:                                                # GW-43's time on the TV is over
+        db.get(Complaint, ids["GW-43"]).expires_at = _now() - timedelta(minutes=1)
         db.commit()
-        rid = run.id
-    res = admin.post(f"/api/admin/sync/runs/{rid}/restore-deleted", headers=H).json()
-    assert no in res["notification_nos"]
-    assert res["date_from"] == (DAY - timedelta(days=40)).isoformat()       # the Sync now must reach back that far
-    r, _ = step("w-rb-3", lambda db: None, [no])
-    assert r["created"] == 1 and len(complaints_for("GW-15")) == 1
+    step("w-st-expire", lambda db: None, [])                                  # the sync archives the expired one
+
+    def state(cid):
+        for st in ("pending", "published", "expired", "archived"):
+            rows = admin.get(f"/api/admin/sync/complaints?state={st}", headers=H).json()["items"]
+            if any(x["id"] == cid for x in rows):
+                return st, next(x for x in rows if x["id"] == cid)
+        return None, None
+    assert state(ids["GW-41"])[0] == "pending"
+    assert state(ids["GW-42"])[0] == "published" and state(ids["GW-42"])[1]["expires_at"]
+    st, row = state(ids["GW-43"])
+    assert st == "expired" and row["archive_reason"] == "expired on the TV" and row["can_restore"]
+    st, row = state(ids["GW-44"])
+    assert st == "archived" and row["archive_reason"] == "archived by a person"
+    assert admin.get("/api/admin/sync/complaints?state=nonsense", headers=H).status_code == 422
+    assert admin.post(f"/api/admin/complaints/{ids['GW-43']}/restore", headers=H).json()["status"] == "unpublished"
+    assert state(ids["GW-43"])[0] == "pending"
+
+
+def test_sync_page_list_is_admin_only(admin):
+    anon = admin.__class__(admin.app)                                         # a client that is not signed in
+    assert anon.get("/api/admin/sync/complaints", headers=H).status_code == 401

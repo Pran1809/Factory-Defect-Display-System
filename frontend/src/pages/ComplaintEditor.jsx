@@ -48,6 +48,8 @@ const EVENT_LABELS = {
   hindi_needs_review: 'Hindi needs review (a check failed)', tamil_needs_review: 'Tamil needs review (a check failed)',
   hindi_failed: 'Hindi could not be written (AI error)', tamil_failed: 'Tamil could not be written (AI error)',
   created_from_tafe: 'Created from TAFE Channel', tafe_updated: 'Updated from TAFE Channel',
+  auto_archived: 'Archived automatically: not published in time (nothing deleted)',
+  expired: 'Expired: taken off the TV automatically and archived (nothing deleted)',
   tafe_value_used: 'TAFE value used', tafe_change_ignored: 'TAFE change ignored',
   root_cause_drafted: 'Root cause suggested by AI', root_cause_accepted: 'Root cause accepted', root_cause_discarded: 'Root cause discarded',
 }

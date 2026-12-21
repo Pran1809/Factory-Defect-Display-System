@@ -1,20 +1,21 @@
 -- REVIEW ONLY. Do not run by hand: production is upgraded with the app's migration step (see PRODUCTION-UPGRADE-PLAN.md).
--- Migration 0011 -> 0012 (remove "Customer requirements") for PostgreSQL / Supabase.
--- Generated offline with "alembic upgrade 0011:0012 --sql" on 21/12/2026; no database was contacted.
--- DESTRUCTIVE: the column and every customer-requirements text in it are deleted. Back up first.
---
--- Optional, before upgrading: see which complaints still have requirements text (it will be gone afterwards).
---   SELECT complaint_code, customer_requirements FROM complaints
---   WHERE customer_requirements IS NOT NULL AND customer_requirements <> '';
--- Their Hindi / Tamil (which also translated that text) will show "the English changed" and be written again
--- from the defect description alone. Complaints without requirements keep their approved translations.
+-- Migrations 0011 -> 0012 -> 0013 ("Customer requirements" hidden in the app) for PostgreSQL / Supabase.
+-- Generated offline with "alembic upgrade 0010:0013 --sql" on 21/12/2026; no database was contacted.
+-- NON-DESTRUCTIVE: nothing is dropped or deleted. complaints.customer_requirements and every value in it are
+-- kept (the app no longer shows or edits it; approved Hindi / Tamil written from it stay valid and on the TV).
+-- 0012 now changes nothing but the version number. 0013 only re-creates the column (empty) on a database where
+-- an earlier, destructive 0012 already dropped it; on production (still at 0010/0011) it changes nothing.
 
 BEGIN;
 
 -- Running upgrade 0011 -> 0012
 
-ALTER TABLE complaints DROP COLUMN customer_requirements;
-
 UPDATE alembic_version SET version_num='0012' WHERE alembic_version.version_num = '0011';
+
+-- Running upgrade 0012 -> 0013
+
+ALTER TABLE complaints ADD COLUMN IF NOT EXISTS customer_requirements TEXT;
+
+UPDATE alembic_version SET version_num='0013' WHERE alembic_version.version_num = '0012';
 
 COMMIT;
