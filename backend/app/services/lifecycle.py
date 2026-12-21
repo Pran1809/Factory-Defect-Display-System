@@ -41,15 +41,18 @@ def next_complaint_code(db: Session, year: int) -> str:
 
 
 def source_hash(c: Complaint, part: DefectivePart) -> str:
-    """Fingerprint of the English a translation is written from: the description and the customer requirements."""
-    values = [HASH_VERSION, str(part.description or "").strip(), str(c.customer_requirements or "").strip()]
+    """Fingerprint of the English a translation is written from: the defect description.
+    The third value was the customer requirements (removed 21/12/2026). It stays as an empty value, so every
+    translation of a complaint without requirements keeps a matching fingerprint and stays approved."""
+    values = [HASH_VERSION, str(part.description or "").strip(), ""]
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
 def legacy_source_hash(c: Complaint, part: DefectivePart) -> str:
-    """The fingerprint used before 16/12/2026 (also over background fields). Only read, never written."""
+    """The fingerprint used before 16/12/2026 (also over background fields). Only read, never written.
+    (Its second value, the customer requirements, no longer exists: read as empty.)"""
     values = [str(v or "").strip() for v in (
-        part.description, c.customer_requirements, c.part_name, c.part_number, c.drawing_number, c.batch_number,
+        part.description, None, c.part_name, c.part_number, c.drawing_number, c.batch_number,
         c.material, part.defect_category, c.quantity_supplied, part.quantity_rejected,
         c.machine_number, part.part_number)]
     while len(values) > HASH_ALWAYS and not values[-1]:

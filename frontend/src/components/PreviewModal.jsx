@@ -86,7 +86,6 @@ export default function PreviewModal({ complaintId, open, onClose, onUpdated }) 
             </div>
           )}
 
-          {c.customer_requirements && <section className="preview-block"><h4>Customer requirements</h4><p className="prewrap">{c.customer_requirements}</p></section>}
 
           {c.parts.map((p) => (
             <section key={p.id} className="preview-part-block">

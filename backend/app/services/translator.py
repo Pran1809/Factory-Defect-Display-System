@@ -26,14 +26,15 @@ SYSTEM_PROMPT_TA = """You are a manufacturing quality engineer. Translate an Eng
 
 Length and format (strict):
 - The text is shown on a factory TV in at most 2 lines. Write 1 or 2 short, complete sentences in ONE paragraph, about 160 characters in total. Never more than 2 sentences. Every sentence must be finished.
-- Keep the COMPLETE meaning with concise wording. Translate ONLY the defect description (and customer requirements, if given). State, in this order: what is wrong and where on the part, how many parts (only if the description says so), the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
+- Keep the COMPLETE meaning with concise wording. Translate ONLY the defect description. State, in this order: what is wrong and where on the part, how many parts (only if the description says so), the measured value and its limit, then any stated impact. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
 - No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
 
 Rules:
 - Use simple spoken Tamil that workers understand easily.
 - Keep these EXACTLY as written in English (same spelling, case, symbols, ranges, units): Product IDs, product and part names, part numbers, drawing numbers, machine numbers and specifications, batch numbers, technical terms and every measurement, for example 50.00 +/- 0.10 mm or 50.25-50.38 mm.
+- Codes written in the defect description itself (capital letters with digits, such as B01, B05, M10 or TAB008703) belong to the defect: copy each one exactly, in the same place, also when it stands at the very start of the description.
 - Never change, round, convert or swap any number, measurement or specification.
-- Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact or a customer requirement, translate it.
+- Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact, translate it.
 - The complaint details (plant, customer, part name, part numbers, quantities) are background only. The TV already shows them, so do NOT copy them into your text. Use a number, name or part number only if it is written in the defect description itself.
 - Output only the Tamil text. No English and no notes.
 
@@ -47,14 +48,15 @@ SYSTEM_PROMPT_HI = """You are a manufacturing quality engineer. Translate an Eng
 
 Length and format (strict):
 - The text is shown on a factory TV in at most 2 lines. Write 1 or 2 short, complete sentences in ONE paragraph, about 160 characters in total. Never more than 2 sentences. Every sentence must be finished. End each sentence with the Hindi full stop (।) or a full stop (.).
-- Keep the COMPLETE meaning with concise wording. Translate ONLY the defect description (and customer requirements, if given). State, in this order: what is wrong and where on the part, how many parts (only if the description says so), the measured value and its limit, then any stated impact or customer requirement. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
+- Keep the COMPLETE meaning with concise wording. Translate ONLY the defect description. State, in this order: what is wrong and where on the part, how many parts (only if the description says so), the measured value and its limit, then any stated impact. Use few words, but never leave out a number, a measurement or a specification limit, even if the text becomes a little longer.
 - No headings, no title, no introduction, no conclusion, no bullet points, no numbering, no extra explanation.
 
 Rules:
 - Use simple, everyday Hindi that workers understand easily.
 - Keep these EXACTLY as written in English (same spelling, case, symbols, ranges, units): Product IDs, product and part names, part numbers, drawing numbers, machine numbers and specifications, batch numbers, technical terms and every measurement, for example 50.00 +/- 0.10 mm or 50.25-50.38 mm.
+- Codes written in the defect description itself (capital letters with digits, such as B01, B05, M10 or TAB008703) belong to the defect: copy each one exactly, in the same place, also when it stands at the very start of the description.
 - Never change, round, convert or swap any number, measurement or specification.
-- Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact or a customer requirement, translate it.
+- Do not invent or assume anything that is not in the input (no causes, fixes or impacts). If the input states an impact, translate it.
 - The complaint details (plant, customer, part name, part numbers, quantities) are background only. The TV already shows them, so do NOT copy them into your text. Use a number, name or part number only if it is written in the defect description itself.
 - Output only the Hindi text. No English and no notes.
 
@@ -64,6 +66,22 @@ Output: 100 में से 12 पाइपों का बाहरी व्
 
 PROMPTS = {"ta": SYSTEM_PROMPT_TA, "hi": SYSTEM_PROMPT_HI}
 SCRIPTS = {"ta": (TAMIL_CHARS, "Tamil"), "hi": (HINDI_CHARS, "Hindi")}
+
+# A code stuck to the next word in TAFE texts ("B05Seat rail"): the AI and the checks see "B05 Seat rail".
+GLUED_CODE = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,3}\d{1,4})(?=[A-Z][a-z])")
+
+
+def unglue(text: str) -> str:
+    return GLUED_CODE.sub(r"\1 ", text or "")
+
+
+def looks_like(text: str, script) -> bool:
+    """Is this really Tamil / Hindi? A short defect keeps its English part names ("Deflector MTG stud ..."), so a
+    good answer can have few Tamil letters: at least 6, and not much less than the English letters kept beside them."""
+    native = len(script.findall(text or ""))
+    latin = len(re.findall(r"[A-Za-z]", text or ""))
+    return native >= 15 or (native >= 6 and native >= 0.3 * latin)
+
 
 PLACEHOLDERS = re.compile(r"^\W*(n/?a|not applicable|none|null|nil|-+|tbd|todo)\W*$", re.I)
 
@@ -97,9 +115,7 @@ def build_user_message(c: Complaint, part: DefectivePart, language: str = "ta") 
     ]
     parts = ["Complaint details - background only, do NOT copy them into your text (the TV shows them already):",
              *[r for r in rows if r]]
-    parts += ["", "Defect description (English):", "<<<", (part.description or "").strip(), ">>>"]
-    if (c.customer_requirements or "").strip():
-        parts += ["", "Customer requirements (English):", "<<<", c.customer_requirements.strip(), ">>>"]
+    parts += ["", "Defect description (English):", "<<<", unglue((part.description or "").strip()), ">>>"]
     parts += ["", f"Write the {name} explanation now."]
     return "\n".join(parts)
 
@@ -128,11 +144,11 @@ def looks_complete(text: str) -> bool:
 def check_output(text: str, c: Complaint, part: DefectivePart, lang: str = "ta") -> list[str]:
     """Raise if the output is not real Tamil/Hindi; return warnings for identifiers that went missing."""
     script, name = SCRIPTS[lang]
-    if not text or PLACEHOLDERS.match(text) or len(script.findall(text)) < 15:
+    if not text or PLACEHOLDERS.match(text) or not looks_like(text, script):
         raise TranslationError("empty_translation",
                                f"The model did not return a usable {name} explanation. Please try again.",
                                retryable=True)
-    source = f"{part.description}\n{c.customer_requirements or ''}"
+    source = part.description or ""
     warnings = []
     n = sentence_count(text)
     if n > MAX_SENTENCES or len(text) > MAX_CHARS:
@@ -214,7 +230,7 @@ def translate_part(c: Complaint, part: DefectivePart, language: str = "ta") -> T
     if not any(is_length_warning(w) for w in result.warnings):
         return result
     name = SCRIPTS[language][1]
-    english = f"{part.description}\n{c.customer_requirements or ''}".strip()
+    english = (part.description or "").strip()
     try:
         resp2 = create_message(SHORTEN_PROMPT.format(name=name),
                                f"English defect:\n<<<\n{english}\n>>>\n\n{name} text to shorten:\n<<<\n{result.text}\n>>>")

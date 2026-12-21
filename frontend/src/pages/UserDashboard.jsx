@@ -213,7 +213,6 @@ function ComplaintRow({ c, open, fresh, onToggle }) {
       {open && (
         <div className="u-body" id={id}>
           <dl className="u-meta">{meta.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-          {c.customer_requirements && <section className="u-text"><section><h3>Customer requirements</h3><p className="u-pre">{c.customer_requirements}</p></section></section>}
           {c.parts.map((p) => (
             <section key={p.id} className="u-partblock">
               <h3>Part {p.number}{p.part_number ? `: ${p.part_number}` : ''}

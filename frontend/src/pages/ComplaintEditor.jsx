@@ -10,7 +10,7 @@ import TafePanel from '../components/TafePanel'
 import { StatusPill, TamilPill, TranslationPill } from '../components/Status'
 import { useToast } from '../components/Toast'
 
-const COMMON_EMPTY = { complaint_type: '', plant: '', material: '', inspection_date: '', quantity_supplied: '', customer_requirements: '' }
+const COMMON_EMPTY = { complaint_type: '', plant: '', material: '', inspection_date: '', quantity_supplied: '' }
 const PART_EMPTY = { part_number: '', defect_category: '', description: '', quantity_rejected: '' }
 let keyCounter = 0
 const newKey = () => `p${++keyCounter}`
@@ -20,7 +20,7 @@ const commonOf = (d) => Object.fromEntries(Object.keys(COMMON_EMPTY).map((k) => 
 const partFormOf = (p) => Object.fromEntries(Object.keys(PART_EMPTY).map((k) => [k, String(p?.[k] ?? '')]))
 const commonPayload = (f) => ({
   complaint_type: f.complaint_type, plant: f.plant.trim(), material: f.material.trim() || null,
-  inspection_date: f.inspection_date || null, customer_requirements: f.customer_requirements.trim() || null,
+  inspection_date: f.inspection_date || null,
   quantity_supplied: f.quantity_supplied === '' ? null : Number(f.quantity_supplied),
 })
 const badCount = (v) => v !== '' && (!Number.isInteger(Number(v)) || Number(v) < 0)
@@ -395,11 +395,6 @@ export default function ComplaintEditor() {
                     <input type="number" min={0} inputMode="numeric" value={common.quantity_supplied} onChange={setC('quantity_supplied')}
                       aria-invalid={!!cErrors.quantity_supplied} />
                     {cErrors.quantity_supplied && <span className="field-error">{cErrors.quantity_supplied}</span>}
-                  </label>
-                  <label className="field span-2">
-                    <span>Customer requirements</span>
-                    <small className="muted">What the customer expects from now on: limits, checks, packing, documentation.</small>
-                    <textarea rows={3} value={common.customer_requirements} onChange={setC('customer_requirements')} />
                   </label>
                 </div>
                 <datalist id="plants">{plants.map((p) => <option key={p} value={p} />)}</datalist>

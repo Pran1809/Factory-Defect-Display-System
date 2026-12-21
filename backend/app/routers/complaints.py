@@ -143,7 +143,6 @@ def list_complaints(
 def create_complaint(body: ComplaintIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
     c = Complaint(complaint_type=body.complaint_type, plant=body.plant, material=body.material,
                   inspection_date=body.inspection_date, quantity_supplied=body.quantity_supplied,
-                  customer_requirements=body.customer_requirements,
                   status_code=DRAFT, created_by_id=admin.id, updated_by_id=admin.id)
     c.complaint_code = next_complaint_code(db, datetime.now().year)
     c.parts = [DefectivePart(sort_order=i, **p.model_dump()) for i, p in enumerate(body.parts)]

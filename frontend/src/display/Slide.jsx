@@ -72,9 +72,6 @@ export default function Slide({ c }) {
   return (
     <div className="tv-slide fade-in" data-complaint={c.id}>
       <Header c={c} />
-      {c.customer_requirements && (
-        <FitText id={`${c.id}-req`} className="tv-req" side label="Customer requirements" text={c.customer_requirements} max={32} min={28} lines={2} />
-      )}
       <div className="tv-body">{body}</div>
     </div>
   )

@@ -52,10 +52,6 @@
 .tv-text.is-side .tv-text-label { flex-direction: column; align-items: flex-start; justify-content: center; height: auto; font-size: 17px; }
 .tv-text.is-side .tv-text-label span { line-height: 1.5; }
 .tv-text.is-side .tv-text-label .tv-chip { margin: 0; }
-.tv-req.is-side, .tv-req.is-side .tv-text-probe { grid-template-columns: 250px minmax(0, 1fr); }
-.tv-req.is-side { margin-top: 10px; padding: 8px 16px; border: 0; border-radius: 10px; background: #2B2A22; }
-.tv-req.is-side .tv-text-probe { left: 16px; width: calc(100% - 32px); }
-.tv-req.is-side .tv-text-label { font-size: 20px; color: #F0C674; }
 
 /* Small buttons */
 .tv-chip {

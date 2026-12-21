@@ -145,7 +145,7 @@ def complaint_summary(c: Complaint) -> dict:
 def complaint_detail(c: Complaint) -> dict:
     return {
         "id": c.id, "complaint_code": c.complaint_code, "complaint_type": c.complaint_type, "plant": c.plant,
-        "material": c.material, "customer_requirements": c.customer_requirements,
+        "material": c.material,
         "inspection_date": c.inspection_date.isoformat() if c.inspection_date else None,
         "quantity_supplied": c.quantity_supplied, "legacy": legacy_json(c),
         "parts": [part_detail(c, p, i) for i, p in enumerate(c.parts, 1)],
@@ -181,7 +181,7 @@ def display_json(c: Complaint, repeats=None) -> dict:
         })
     return {
         "id": c.id, "complaint_code": c.complaint_code, "complaint_type": c.complaint_type, "plant": c.plant,
-        "material": c.material, "customer_requirements": c.customer_requirements,
+        "material": c.material,
         "inspection_date": c.inspection_date.isoformat() if c.inspection_date else None,
         "legacy": legacy_json(c), "parts": parts,
         "general_media": [media_json(m) for m in c.media_for(None)],
