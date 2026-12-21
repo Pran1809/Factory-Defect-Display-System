@@ -6,7 +6,6 @@ and merged cells (a value written once for several rows) are carried down to the
 import io
 import re
 
-from openpyxl import load_workbook
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -188,6 +187,7 @@ def row_text(rec: dict) -> str:
 def parse_workbook(data: bytes) -> list[dict]:
     """[{doc_type, part_number, part_name, doc_no, rows}] for each PFD / Control Plan sheet in the file."""
     try:
+        from openpyxl import load_workbook  # loaded only when an Excel file is read
         wb = load_workbook(io.BytesIO(data), data_only=True)
     except Exception as e:  # noqa: BLE001
         raise DocProblem("The file could not be opened as an Excel workbook (.xlsx).") from e

@@ -28,7 +28,8 @@ export default function useFeed() {
     if (inflight.current) return inflight.current
     inflight.current = (async () => {
       try {
-        const res = await fetch('/api/public/display', { cache: 'no-store' })
+        // no-cache: always asks the server, which answers 304 (no body) when nothing changed
+        const res = await fetch('/api/public/display', { cache: 'no-cache' })
         if (!res.ok) throw new Error(String(res.status))
         const data = await res.json()
         setOnline(true)

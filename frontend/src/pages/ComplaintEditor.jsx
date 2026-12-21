@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, fmtDateTime } from '../api'
+import { api, fmtDateTime, apiCached } from '../api'
 import AdminShell from '../components/AdminShell'
 import MediaManager, { DEFAULT_LIMITS } from '../components/MediaManager'
 import { ConfirmDialog } from '../components/Modal'
@@ -111,9 +111,9 @@ export default function ComplaintEditor() {
   }
 
   useEffect(() => {
-    api('/api/admin/defect-categories').then(setCategories).catch(() => {})
-    api('/api/admin/plants').then(setPlants).catch(() => {})
-    api('/api/admin/upload-limits').then((l) => setLimits({ ...DEFAULT_LIMITS, ...l })).catch(() => {})
+    apiCached('/api/admin/defect-categories').then(setCategories).catch(() => {})
+    apiCached('/api/admin/plants').then(setPlants).catch(() => {})
+    apiCached('/api/admin/upload-limits').then((l) => setLimits({ ...DEFAULT_LIMITS, ...l })).catch(() => {})
     if (isNew) { setDetail(null); setCommon({ ...COMMON_EMPTY }); setParts([blankPart()]); setHistory([]); return }
     setLoadError('')
     api(`/api/admin/complaints/${id}`).then((d) => applyDetail(d, { fresh: true })).catch((e) => setLoadError(e.message))

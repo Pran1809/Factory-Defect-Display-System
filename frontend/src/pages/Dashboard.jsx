@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, fmtDate } from '../api'
+import { api, fmtDate, apiCached } from '../api'
 import AdminShell from '../components/AdminShell'
 import { ConfirmDialog } from '../components/Modal'
 import PreviewModal from '../components/PreviewModal'
@@ -43,7 +43,7 @@ export default function Dashboard() {
   }, [filters, page])
 
   useEffect(() => { load() }, [load])
-  useEffect(() => { api('/api/admin/defect-categories').then(setCategories).catch(() => {}); api('/api/admin/plants').then(setPlants).catch(() => {}) }, [])
+  useEffect(() => { apiCached('/api/admin/defect-categories').then(setCategories).catch(() => {}); apiCached('/api/admin/plants').then(setPlants).catch(() => {}) }, [])
 
   const setFilter = (k, v) => { setPage(1); setFilters((f) => ({ ...f, [k]: v })) }
   const onSearch = (v) => {

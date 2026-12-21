@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom'
 import { FittedImage } from '../components/PhotoMark'
 import useFeed from '../display/useFeed'
 import Logo from '../components/Logo'
-import '../styles/user.css'
 
 // Public, read-only view of the live display data.
 // It only calls the public feed (/api/public/display) and the live-update socket that /display uses.

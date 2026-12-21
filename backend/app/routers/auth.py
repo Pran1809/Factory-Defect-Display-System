@@ -15,7 +15,15 @@ from ..security import (
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 log = logging.getLogger("auth")
-_DUMMY_HASH = hash_password("timing-equaliser")
+_dummy: list[str] = []
+
+
+def _dummy_hash() -> str:
+    """A real hash to check against when the user does not exist (same time either way). Made on first use: making
+    it costs about 0.3 s, which every new Vercel instance used to pay before answering anything."""
+    if not _dummy:
+        _dummy.append(hash_password("timing-equaliser"))
+    return _dummy[0]
 
 
 def me_json(a: Administrator) -> dict:
@@ -30,7 +38,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         raise HTTPException(429, detail={"code": "too_many_attempts",
                                          "message": "Too many failed sign-in attempts. Try again in 15 minutes."})
     admin = find_admin(db, body.username)
-    ok = verify_password(body.password, admin.password_hash if admin else _DUMMY_HASH)
+    ok = verify_password(body.password, admin.password_hash if admin else _dummy_hash())
     if not admin or not ok or not admin.is_active:
         login_throttle.fail(key)
         log.warning("failed login for '%s' from %s", body.username[:64], key)

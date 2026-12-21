@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { api, fmtSize, upload, uploadDirect } from '../api'
 import Modal, { ConfirmDialog } from './Modal'
+import { shrinkImage } from '../imageShrink'
 
 export const DEFAULT_LIMITS = {
   max_image_mb: 10, max_video_mb: 150, max_images_per_part: 20, max_videos_per_part: 5, tv_video_max_hold_seconds: 180,
@@ -82,6 +83,13 @@ const MediaManager = forwardRef(function MediaManager(
       const ctrl = new AbortController()
       controllers.current[next.id] = ctrl
       patch(next.id, { status: 'uploading', progress: 0, error: '' })
+      if (next.kind === 'image' && !next.shrunk) {
+        // a large phone photo is made smaller first (see imageShrink.js); kept for a retry
+        const file = await shrinkImage(next.file)
+        next.file = file
+        next.shrunk = true
+        patch(next.id, { file, shrunk: true })
+      }
       const opts = { signal: ctrl.signal, onProgress: (p) => patch(next.id, { progress: p }) }
       try {
         let detail

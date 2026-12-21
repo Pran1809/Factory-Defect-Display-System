@@ -2,9 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Logo from '../components/Logo'
 import Slide from './Slide'
 import useFeed from './useFeed'
+import { usePreloadNext } from './preload'
 import { reloadHours, takeResume, useSafeReload } from './reload'
 import { EMBED, SLIDE_SECONDS, SPEED, TvContext, forget } from './tv'
-import '../styles/display.css'
 
 // Virtual canvas: always 1920x1080 (true 16:9), scaled to the screen with letterboxing.
 const W = 1920, H = 1080
@@ -46,6 +46,7 @@ function TvScreen({ onSoftReload }) {
     const t = setInterval(() => tryReload(null), 60 * 1000)
     return () => clearInterval(t)
   }, [complaints.length, tryReload])
+  usePreloadNext(complaints, index)   // the next complaint's photos load while this one is shown
   const c = fontsReady ? complaints[index] : null
   const idle = useIdleCursor()
   return (

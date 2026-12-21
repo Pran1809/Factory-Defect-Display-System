@@ -166,8 +166,9 @@ def event_json(e) -> dict:
             "note": e.note, "admin": e.admin.username if e.admin else None, "created_at": iso(e.created_at)}
 
 
-def display_json(c: Complaint) -> dict:
-    """The TV / public dashboard feed item. Translations appear only while approved and still matching."""
+def display_json(c: Complaint, repeats=None) -> dict:
+    """The TV / public dashboard feed item. Translations appear only while approved and still matching.
+    repeats: a RepeatIndex read once for the whole feed (services/repeat.py), so no queries per part."""
     parts = []
     for i, p in enumerate(c.parts, 1):
         ta, hi = approved_translation(c, p, "ta"), approved_translation(c, p, "hi")
@@ -188,5 +189,5 @@ def display_json(c: Complaint) -> dict:
         "source": c.source, "notification_no": c.notification_no or _first_notification(c),
         "notification_count": len(c.tafe_notifications) if c.group_key else (1 if c.notification_no else 0),
         "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
-        "repeat": complaint_repeat(object_session(c), c) if object_session(c) else None,
+        "repeat": complaint_repeat(object_session(c), c, repeats) if object_session(c) else None,
     }

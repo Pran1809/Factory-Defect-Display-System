@@ -3,12 +3,21 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-import anthropic
-
 from ..config import get_settings, on_vercel
 from ..models import Complaint, DefectivePart
 
 log = logging.getLogger("translator")
+
+
+def __getattr__(name):
+    """`translator.anthropic`: the Anthropic library, loaded on first use.
+
+    Loading it takes about a second, and every new Vercel instance used to pay that before answering its first
+    request (most requests never call the AI). Now only a request that really calls Claude loads it."""
+    if name == "anthropic":
+        import anthropic
+        return anthropic
+    raise AttributeError(name)
 
 MAX_SENTENCES = 2
 MAX_CHARS = 200  # about what two lines of the TV hold
@@ -163,13 +172,14 @@ def ai_status() -> dict:
     return {"available": True, "reason": None, "message": None}
 
 
-def _client() -> anthropic.Anthropic:
+def _client():
     """The only place an Anthropic client is created: refused while AI translation is off or has no key."""
     s = get_settings()
     status = ai_status()
     if not status["available"]:
         raise TranslationError(status["reason"], status["message"], status=503)
     timeout, retries = s.ai_limits()   # on Vercel: kept inside the function's time limit
+    import anthropic
     return anthropic.Anthropic(api_key=s.anthropic_api_key.strip(), base_url=s.anthropic_base_url or None,
                                timeout=timeout, max_retries=retries)
 
@@ -220,6 +230,7 @@ def translate_part(c: Complaint, part: DefectivePart, language: str = "ta") -> T
 def create_message(system: str, user: str, max_tokens: int | None = None, timeout: float | None = None):
     """One Claude call with the app's settings and error handling. Raises TranslationError with a clear message.
     `timeout`: a longer limit for big answers (kept inside the hosting time limit)."""
+    import anthropic
     s = get_settings()
     client = _client()
     if timeout:

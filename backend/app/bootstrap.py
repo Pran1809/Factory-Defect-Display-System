@@ -1,8 +1,6 @@
 """Startup tasks: apply migrations and create the first administrator."""
 import logging
 
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import func, select
 
 from .config import BACKEND_DIR, get_settings
@@ -13,7 +11,8 @@ from .security import hash_password
 log = logging.getLogger("bootstrap")
 
 
-def alembic_config() -> Config:
+def alembic_config():
+    from alembic.config import Config   # loaded only when migrations run (not at every Vercel start)
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
     cfg.attributes["configure_logger"] = False
@@ -22,6 +21,7 @@ def alembic_config() -> Config:
 
 def run_migrations() -> None:
     """Additive, versioned migrations (alembic). Existing data is never dropped."""
+    from alembic import command
     command.upgrade(alembic_config(), "head")
     log.info("database schema is up to date")
 

@@ -111,3 +111,14 @@ export async function uploadDirect(complaintId, { partId, label, file }, { onPro
 }
 
 export const fmtSize = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`)
+
+// Lists that rarely change (plants, defect categories, upload limits) were asked for again on every screen.
+// They are kept for a minute; a screen that opens within that time uses the copy instead of another request.
+const memo = new Map()
+export function apiCached(path, ttlMs = 60000) {
+  const hit = memo.get(path)
+  if (hit && Date.now() - hit.at < ttlMs) return hit.promise
+  const promise = api(path).catch((e) => { memo.delete(path); throw e })
+  memo.set(path, { at: Date.now(), promise })
+  return promise
+}
