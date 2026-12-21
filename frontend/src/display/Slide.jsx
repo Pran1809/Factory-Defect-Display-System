@@ -18,6 +18,9 @@ const PER_PAGE = 6 // part cards visible together; more parts than that turn pag
 const SIZE = {
   single: { en: [60, 34], sub: [30, 24] },
   singleText: { en: [76, 34], sub: [32, 26] },
+  // one part, no photos or videos, short / medium English: Hindi and Tamil fill the empty screen
+  bareShort: { en: [100, 34], sub: [80, 26] },
+  bareMedium: { en: [76, 34], sub: [48, 26] },
   cols2: { en: [40, 30], sub: [26, 22], cap: 225 },
   cols3: { en: [34, 28], sub: [24, 20], cap: 190 },
   quad: { en: [32, 26], sub: [22, 19] },
@@ -117,36 +120,39 @@ function PartHead({ part, multiple, small }) {
   )
 }
 
-const English = ({ part, size, cap, extra }) => <FitText extra={extra} id={`${part.id}-en`} label="English" text={part.description} max={size.en[0]} min={size.en[1]} cap={cap} />
+const English = ({ part, size, cap, extra, lines }) => <FitText extra={extra} id={`${part.id}-en`} label="English" text={part.description} max={size.en[0]} min={size.en[1]} cap={cap} lines={lines} />
 
 /**
  * Hindi, then Tamil, each COMPLETE in one block (never split into pages): the same size for both, two lines when that
  * fits, otherwise a smaller size and, if needed, more lines. A language without approved text is left out.
  */
-function Translations({ part, size }) {
+function Translations({ part, size, lines = 2 }) {
   const [found, setFound] = useState({})
   const onFit = useCallback((lang, value) => setFound((old) => (old[lang] === value ? old : { ...old, [lang]: value })), [])
   const limit = Math.min(part.hindi_text ? found.hi || 99 : 99, part.tamil_text ? found.ta || 99 : 99)
   return [['hi', 'हिंदी', part.hindi_text], ['ta', 'தமிழ்', part.tamil_text]].filter(([, , t]) => t).map(([lang, label, text]) => (
-    <FitText key={lang} id={`${part.id}-${lang}`} lang={lang} label={label} text={text} max={size.sub[0]} min={size.sub[1]} lines={2} side whole limit={limit} onFit={onFit} />
+    <FitText key={lang} id={`${part.id}-${lang}`} lang={lang} label={label} text={text} max={size.sub[0]} min={size.sub[1]} lines={lines} side whole limit={limit} onFit={onFit} />
   ))
 }
 
 function Single({ part, general }) {
   const media = part.media.length > 0 || general.length > 0
   const [room, level] = useTextRoom(3, part.id)
-  const size = squeeze(media ? SIZE.single : SIZE.singleText, level)
+  const n = part.description.length
+  // No photos or videos: the screen below the English was empty. Hindi and Tamil then grow into it, as large as
+  // the English leaves room for (English stays the largest text; FitText still shrinks anything that does not fit).
+  const big = !media && level === 0 ? (n <= 90 ? SIZE.bareShort : n <= 180 ? SIZE.bareMedium : null) : null
+  const size = squeeze(media ? SIZE.single : big || SIZE.singleText, level)
   // Short translations fit beside the media, which then gets the full height. Longer ones use the full width below.
   const short = media && Math.max((part.hindi_text || '').length, (part.tamil_text || '').length) <= 70
-  const n = part.description.length
   const width = !media ? '100%' : n < 120 && !short ? 560 : n < 420 ? 680 : 800
   const both = part.media.length > 0 && general.length > 0
   return (
-    <div ref={room} className="tv-single">
+    <div ref={room} className={`tv-single ${big === SIZE.bareShort ? 'is-bare' : ''}`}>
       <div className="tv-single-top">
         <div className="tv-single-text" style={{ width }}>
           <PartHead part={part} />
-          <English part={part} size={size} />
+          <English part={part} size={size} lines={big === SIZE.bareShort ? 2 : undefined} />
           {short && <Translations part={part} size={size} />}
         </div>
         {media && (
@@ -156,7 +162,7 @@ function Single({ part, general }) {
           </div>
         )}
       </div>
-      {!short && <Translations part={part} size={size} />}
+      {!short && <Translations part={part} size={size} lines={big === SIZE.bareMedium ? 3 : 2} />}
     </div>
   )
 }

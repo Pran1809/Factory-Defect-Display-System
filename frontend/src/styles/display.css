@@ -76,6 +76,10 @@
 .tv-single-media { flex: 1 1 0; min-width: 0; margin-left: 24px; display: grid; grid-gap: 18px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .tv-single-media.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tv-single > .tv-text.is-side { grid-template-columns: 84px minmax(0, 1fr); margin-top: 8px; padding-top: 8px; }
+/* one part, no media, short text: English and the translations together in the middle of the screen */
+.tv-single.is-bare { justify-content: center; padding-bottom: 40px; }
+.tv-single.is-bare .tv-single-top { flex: none; }
+.tv-single.is-bare > .tv-text.is-side { margin-top: 28px; padding-top: 22px; }
 .tv-single > .tv-text.is-side .tv-text-probe { grid-template-columns: 84px minmax(0, 1fr); }
 .tv-single > .tv-text.is-side .tv-text-label { font-size: 21px; }
 .tv-single .tv-part-head > span { font-size: 32px; }
