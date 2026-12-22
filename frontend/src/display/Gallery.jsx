@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FittedImage } from '../components/PhotoMark'
-import { recall, remember, useCycle, useTv } from './tv'
+import { SLIDE_SECONDS, recall, remember, useCycle, useTv } from './tv'
 
 /**
  * Photos and videos of ONE defective part (or of the whole complaint) inside the complaint slide.
@@ -249,9 +249,17 @@ export function unloadVideo(v, url) {
   try { v.load() } catch { /* nothing loaded */ }
 }
 
+// A TV browser can pause or freeze a video on its own after running for a while. The player is looked at every
+// CHECK_MS; if a video that should be running has not moved, it is asked to play again, and then replaced.
+const CHECK_MS = 2000
+const PLAY_AGAIN_AFTER = 2  // checks without movement (4 s)
+const NEW_PLAYER_AFTER = 5  // checks without movement (10 s)
+const MAX_NEW_PLAYERS = 2   // per showing, so a file that really cannot play is not reloaded for ever
+
 /**
  * A video with its own controls. It starts by itself (muted) when no other video is doing so and nobody is using the
- * screen. When a worker plays it, the complaint waits until it stops.
+ * screen, and repeats without stopping when it is the only file of its tile. When a worker plays it, the complaint
+ * waits until it stops.
  */
 function TvVideo({ item, single, onBusy, onDone }) {
   const { held, engage, release, touch, slot } = useTv()
@@ -259,28 +267,55 @@ function TvVideo({ item, single, onBusy, onDone }) {
   const heldRef = useRef(held)
   heldRef.current = held
   const [failed, setFailed] = useState(false)
+  const [take, setTake] = useState(0) // a new number gives a completely new <video> element
   const key = `v-${item.id}`
   const freeSlot = () => { if (slot.current === item.id) slot.current = null }
 
   useEffect(() => {
     const v = ref.current
     v.muted = true
-    const seek = () => { v.currentTime = Math.min(recall(key) || 0.05, Math.max(0, (v.duration || 0) - 1)) }
+    let replaced = false
+    const seek = () => {
+      // A short clip starts from its beginning every time: it fits in the slide anyway, and jumping into the middle
+      // of a file is where weak TV players stick. Only a long video continues where it stopped.
+      const at = v.duration > SLIDE_SECONDS ? recall(key) : 0
+      if (at) v.currentTime = Math.min(at, v.duration - 1)
+      else if (v.paused) v.currentTime = 0.05 // not starting by itself: show a picture, not a black box
+    }
     if (v.readyState >= 1) seek()
     else v.addEventListener('loadedmetadata', seek, { once: true })
-    if (!heldRef.current && slot.current == null) {
-      slot.current = item.id
+
+    const play = () => {
+      if (slot.current == null) slot.current = item.id
       Promise.resolve(v.play()).then(() => { if (slot.current === item.id) onBusy(true) }).catch(freeSlot)
     }
+    const byItself = !heldRef.current && slot.current == null // this one should keep running
+    if (byItself) play()
+
+    let last = -1, still = 0
+    const watch = byItself && setInterval(() => {
+      if (heldRef.current || document.hidden) { still = 0; return } // a worker is in charge
+      if (v.currentTime !== last) { last = v.currentTime; still = 0; return }
+      still += 1
+      if (still === PLAY_AGAIN_AFTER) play()
+      else if (still >= NEW_PLAYER_AFTER && take < MAX_NEW_PLAYERS) {
+        replaced = true
+        clearInterval(watch)
+        setFailed(false)
+        setTake(take + 1)
+      }
+    }, CHECK_MS)
+
     return () => {
+      clearInterval(watch)
       v.removeEventListener('loadedmetadata', seek)
-      remember(key, v.ended ? 0 : v.currentTime)
+      remember(key, v.ended || replaced ? 0 : v.currentTime)
       freeSlot()
       release(item.id)
       unloadVideo(v, item.url)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id])
+  }, [item.id, take])
 
   // A worker used the controls: wait for the video while it plays.
   const used = () => {
@@ -289,7 +324,7 @@ function TvVideo({ item, single, onBusy, onDone }) {
   }
   return (
     <div className="tv-video" onPointerDownCapture={used} onKeyDownCapture={used}>
-      <video ref={ref} src={item.url} controls playsInline preload="metadata"
+      <video key={take} ref={ref} src={item.url} controls playsInline preload="metadata" loop={single && !held}
         onPlay={() => { if (heldRef.current) engage(item.id) }}
         onPause={(e) => { if (!e.currentTarget.ended) { release(item.id); freeSlot(); onBusy(false) } }}
         onEnded={(e) => {
