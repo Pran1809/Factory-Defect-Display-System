@@ -52,10 +52,6 @@
 .tv-text.is-side .tv-text-label { flex-direction: column; align-items: flex-start; justify-content: center; height: auto; font-size: 17px; }
 .tv-text.is-side .tv-text-label span { line-height: 1.5; }
 .tv-text.is-side .tv-text-label .tv-chip { margin: 0; }
-.tv-req.is-side, .tv-req.is-side .tv-text-probe { grid-template-columns: 250px minmax(0, 1fr); }
-.tv-req.is-side { margin-top: 10px; padding: 8px 16px; border: 0; border-radius: 10px; background: #2B2A22; }
-.tv-req.is-side .tv-text-probe { left: 16px; width: calc(100% - 32px); }
-.tv-req.is-side .tv-text-label { font-size: 20px; color: #F0C674; }
 
 /* Small buttons */
 .tv-chip {
@@ -80,6 +76,10 @@
 .tv-single-media { flex: 1 1 0; min-width: 0; margin-left: 24px; display: grid; grid-gap: 18px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .tv-single-media.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tv-single > .tv-text.is-side { grid-template-columns: 84px minmax(0, 1fr); margin-top: 8px; padding-top: 8px; }
+/* one part, no media, short text: English and the translations together in the middle of the screen */
+.tv-single.is-bare { justify-content: center; padding-bottom: 40px; }
+.tv-single.is-bare .tv-single-top { flex: none; }
+.tv-single.is-bare > .tv-text.is-side { margin-top: 28px; padding-top: 22px; }
 .tv-single > .tv-text.is-side .tv-text-probe { grid-template-columns: 84px minmax(0, 1fr); }
 .tv-single > .tv-text.is-side .tv-text-label { font-size: 21px; }
 .tv-single .tv-part-head > span { font-size: 32px; }
@@ -228,3 +228,6 @@ button.tv-tile { cursor: zoom-in; }
 .tv-many.room-3:not(.is-text) { grid-template-columns: minmax(0, 20fr) minmax(0, 80fr); }
 .tv-grid.is-quad.room-1 .tv-card.is-row > .tv-gallery { width: 38%; }
 .tv-grid.is-quad.room-2 .tv-card.is-row > .tv-gallery { width: 28%; }
+
+/* a defect TAFE reported more than once (weekly sync: repeats are counted together) */
+.tv-qty.tv-repeat { background: #7c2d12; color: #fff; margin-left: 8px; }

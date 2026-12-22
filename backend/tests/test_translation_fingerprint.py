@@ -1,5 +1,6 @@
-"""The translation fingerprint (16/12/2026): only the text a translation is written from - the part's description and
-the customer requirements - decides whether Hindi / Tamil must be written again. Editing background fields (material,
+"""The translation fingerprint (16/12/2026): only the text a translation is written from - the part's description
+(plus the customer requirements STORED on older complaints: the field is hidden since 21/12/2026, but old
+translations were written from it) - decides whether Hindi / Tamil must be written again. Editing background fields (material,
 quantities, category, part number, ...) makes no AI call and keeps every approval; a person's translation is never
 overwritten; translations stored with the older fingerprint stay valid and survive background edits; failed
 translations keep their retry rules; number checks still apply. Fake Anthropic server only."""
@@ -18,12 +19,10 @@ HI2 = "बोर 8811F02001 का व्यास 40.30 mm है, सीमा
 TA2 = "துளை 8811F02001 விட்டம் 40.30 mm; அனுமதி 40.00 +/- 0.05 mm. 60 இல் 4 நிராகரிக்கப்பட்டது."
 
 
-def create(admin, desc=DESC, req=None):
+def create(admin, desc=DESC):
     body = {"complaint_type": "single", "plant": "Madurai K Patti - 1000", "quantity_supplied": 60,
             "material": "EN8", "parts": [{"part_number": "8811F02001", "description": desc, "quantity_rejected": 4,
                                           "defect_category": "Dimensional"}]}
-    if req:
-        body["customer_requirements"] = req
     r = admin.post("/api/admin/complaints", json=body, headers=H)
     assert r.status_code in (200, 201), r.text
     return r.json()
@@ -54,7 +53,7 @@ def edit(admin, d, kind, body):
 
 def test_fingerprint_covers_only_the_translated_text():
     from app.services.lifecycle import legacy_source_hash, source_hash
-    c = NS(customer_requirements="req", part_name="pn", part_number="PID", drawing_number="D", batch_number="B",
+    c = NS(part_name="pn", part_number="PID", drawing_number="D", batch_number="B",
            material="mat", quantity_supplied=100, machine_number="M1", plant="1000")
     p = NS(description="text", defect_category="Burr", quantity_rejected=3, part_number="AB-1")
     h, old = source_hash(c, p), legacy_source_hash(c, p)
@@ -67,11 +66,61 @@ def test_fingerprint_covers_only_the_translated_text():
         assert source_hash(c, p) == h, field            # background fields never change it
     p.description = "text changed"
     assert source_hash(c, p) != h
-    p.description = "text"
-    c.customer_requirements = "req changed"
-    assert source_hash(c, p) != h
-    c.customer_requirements = "  req changed  "         # surrounding spaces are not a change
-    assert source_hash(c, p) == source_hash(NS(customer_requirements="req changed"), NS(description="text"))
+    p.description = "  text  "                            # surrounding spaces are not a change
+    assert source_hash(c, p) == h
+    c.customer_requirements = "   "
+    assert source_hash(c, p) == h                        # blank requirements are the same as none
+
+
+def test_fingerprints_of_existing_translations_still_match():
+    """Hiding customer requirements must not make approved translations look outdated. A complaint without
+    requirements keeps an empty value in their place; a complaint that HAS stored requirements keeps them in its
+    fingerprint, exactly as its translations were written (so no new AI call, and they stay on the TV)."""
+    import hashlib
+    import json
+    from app.services.lifecycle import HASH_VERSION, hash_matches, source_hash
+    def written(*v):
+        return hashlib.sha256(json.dumps([HASH_VERSION, *v], ensure_ascii=False).encode()).hexdigest()
+    assert source_hash(NS(), NS(description="text")) == written("text", "")
+    assert source_hash(NS(customer_requirements=None), NS(description="text")) == written("text", "")
+    old = NS(customer_requirements=" No burr on the edge. ", part_name=None, part_number=None, drawing_number=None,
+             batch_number=None, material=None, quantity_supplied=None, machine_number=None)
+    p = NS(description="text", defect_category=None, quantity_rejected=None, part_number=None)
+    assert source_hash(old, p) == written("text", "No burr on the edge.")
+    assert hash_matches(written("text", "No burr on the edge."), old, p)
+    assert not hash_matches(written("text", ""), old, p)   # the requirements really are part of it
+
+
+def test_old_complaint_with_requirements_keeps_its_tv_translations(admin, ai):
+    """An approved translation of a complaint that has stored requirements (written before 21/12/2026) stays on
+    the TV after the upgrade and after background edits, with no AI call."""
+    from app.db import SessionLocal
+    from app.models import Complaint, DefectivePart
+    from app.services.lifecycle import source_hash
+    set_mode(None)
+    ai.by_language = {"hi": HI, "ta": TA}
+    d = create(admin)
+    assert states(d) == ("approved", "approved")
+    with SessionLocal() as db:                           # as it was before: requirements stored, hashes over them
+        c = db.get(Complaint, d["id"])
+        c.customer_requirements = "Bore must be within tolerance."
+        p = db.get(DefectivePart, d["parts"][0]["id"])
+        for t in [*p.translations, *p.hindi_translations]:
+            t.source_hash = source_hash(c, p)
+        db.commit()
+    n = len(ai.requests)
+    d = detail(admin, d["id"])
+    assert states(d) == ("approved", "approved") and "customer_requirements" not in d
+    for kind, body in BACKGROUND_EDITS[:3]:
+        d = edit(admin, d, kind, body)
+        assert states(d) == ("approved", "approved"), body
+    assert admin.post(f"/api/admin/complaints/{d['id']}/publish", headers=H).status_code == 200
+    tv = next(c for c in admin.get("/api/public/display").json()["complaints"] if c["id"] == d["id"])
+    blob = json.dumps(tv, ensure_ascii=False)
+    assert HI in blob and TA in blob and "Bore must be within tolerance." not in blob
+    assert len(ai.requests) == n                         # no AI call at all
+    with SessionLocal() as db:
+        assert db.get(Complaint, d["id"]).customer_requirements == "Bore must be within tolerance."   # kept
 
 
 def test_background_edits_make_no_ai_call_and_keep_approvals(admin, ai):
@@ -101,11 +150,7 @@ def test_text_edits_retranslate_each_language_once(admin, ai):
     assert states(d) == ("approved", "approved")
     assert d["parts"][0]["hindi_translation"]["hindi_text"] == HI2
     ai.requests.clear()
-    d = edit(admin, d, "complaint", {"customer_requirements": "Check every bore with a 40.00 mm plug gauge."})
-    assert len(calls(ai)) == 2                                               # customer requirements are translated too
-    ai.requests.clear()
     edit(admin, d, "part", {"description": DESC2})                           # the same text again: nothing to do
-    edit(admin, d, "complaint", {"customer_requirements": "Check every bore with a 40.00 mm plug gauge."})
     assert len(ai.requests) == 0
 
 

@@ -73,8 +73,8 @@ def sync(admin, day):
 
 def complaint_of(admin, no):
     items = admin.get(f"/api/admin/complaints?status=all&q={no}", headers=H).json()["items"]
-    mine = [c for c in items if c.get("notification_no") == no]
-    assert len(mine) == 1, f"{no}: {len(mine)} complaints"   # never a duplicate
+    mine = [c for c in items if no in c.get("notification_nos", [])]
+    assert len(mine) == 1, f"{no}: {len(mine)} complaints"   # never a duplicate (counted in exactly one complaint)
     return admin.get(f"/api/admin/complaints/{mine[0]['id']}", headers=H).json()
 
 
@@ -200,7 +200,7 @@ def test_complete_workflow_from_tafe_to_the_worker_tv(admin, e2e):
 def test_ai_failure_never_blocks_a_tafe_complaint_and_the_tv_stays_safe(admin, e2e):
     ai, tafe = e2e
     day = OLD_DAY - timedelta(days=1)
-    tafe.tips1 = [tafe_row("7319000101", day, "1000", "2916A01401")]
+    tafe.tips1 = [tafe_row("7319000101", day, "1000", "2916A01411")]   # its own part: a new complaint
     ai.mode = "rate_limit"
     run = sync(admin, day)
     assert run["status"] == "done" and run["stats"]["complaints_created"] == 1
@@ -224,7 +224,8 @@ def test_ai_failure_never_blocks_a_tafe_complaint_and_the_tv_stays_safe(admin, e
 def test_retry_after_empty_details_creates_each_complaint_once(admin, e2e):
     ai, tafe = e2e
     day = OLD_DAY - timedelta(days=2)
-    tafe.tips1 = [tafe_row("7319000201", day, "1000", "2916A01401"), tafe_row("7319000202", day, "1030", "2916A01401")]
+    # the same part and defect reported by both plants: ONE complaint, the defect counted twice
+    tafe.tips1 = [tafe_row("7319000201", day, "1000", "2916A01421"), tafe_row("7319000202", day, "1030", "2916A01421")]
     tafe.duplicate_first = True                 # TAFE shows the first notification on two rows
     tafe.tips1_empty = True                     # and every "View Details" answers with an empty popup
     run = sync(admin, day)
@@ -238,7 +239,9 @@ def test_retry_after_empty_details_creates_each_complaint_once(admin, e2e):
     assert again["status"] == "done", again.get("error")
     assert (s2["listed"], s2["duplicates"], s2["complaints_considered"], s2["complaints_created"],
             s2["complaints_skipped"]) == (2, 2, 2, 2, 0)                    # not inflated by the retry
-    for no in ("7319000201", "7319000202"):
-        c = complaint_of(admin, no)                                          # exactly one each
-        assert c["status"] == "draft" and status(c, "hi") == "approved" and status(c, "ta") == "approved"
+    one, two = complaint_of(admin, "7319000201"), complaint_of(admin, "7319000202")   # counted once each ...
+    assert one["id"] == two["id"] and len(one["parts"]) == 1                          # ... in the same defect
+    p = one["parts"][0]
+    assert p["occurrences"] == 2 and p["quantity_rejected"] == 6                     # 3 + 3, cumulated
+    assert one["status"] == "draft" and status(one, "hi") == "approved" and status(one, "ta") == "approved"
     assert json.dumps(s2).count("history_only") == 0

@@ -20,8 +20,14 @@ TODAY = date.today()
 SOON = date(2033, 3, 1)
 
 
-def _notification(db, no, day, *, part="P-1", texts=("Weld leak",), error=None, dismissed=False, status="OPEN"):
+UNIQUE = object()
+
+
+def _notification(db, no, day, *, part=UNIQUE, texts=("Weld leak",), error=None, dismissed=False, status="OPEN"):
+    """By default each notification has its own part number, so it gets its own complaint (these tests are about
+    the per-notification outcomes; grouping by part number is tested in test_weekly_grouping.py)."""
     from app.models import TafeNotification
+    part = f"P-{no}" if part is UNIQUE else part
     n = TafeNotification(notification_no=no, tips_level="I", notification_type="A1", notification_date=day,
                          part_number=part, part_desc="PIPE ASSY", plant="1000", qty=2, uom="PC", status=status,
                          defect_texts=json.dumps(list(texts)) if texts else None, details_error=error,
@@ -29,6 +35,14 @@ def _notification(db, no, day, *, part="P-1", texts=("Weld leak",), error=None, 
     db.add(n)
     db.flush()
     return n
+
+
+def complaints_of(db, nos):
+    """The complaints the given notifications are counted in (each notification in at most one)."""
+    from app.models import Complaint, TafeNotification
+    ids = {n.complaint_id for n in db.query(TafeNotification).filter(TafeNotification.notification_no.in_(list(nos)))
+           if n.complaint_id}
+    return db.query(Complaint).filter(Complaint.id.in_(ids)).all() if ids else []
 
 
 RUN_DAY = date(2031, 1, 1)   # no notification is dated here: each run's scope is exactly the numbers it lists
@@ -80,8 +94,9 @@ def test_old_notifications_become_draft_complaints(step, ago):
     assert r["message"] == "" and stats["complaints_created"] == 7 and "history_only" not in stats
     assert any("7 notification(s) considered: 7 created, 0 updated, 0 unchanged, 0 skipped" in line for line in log)
     with SessionLocal() as db:   # drafts only: an import never publishes anything
-        made = db.query(Complaint).filter(Complaint.notification_no.in_(nos)).all()
+        made = complaints_of(db, nos)
         assert len(made) == 7 and {c.status_code for c in made} == {"draft"}
+        assert {c.complaint_type for c in made} == {"multiple"}      # the sync never makes single-part complaints
 
 
 def test_repeating_an_old_import_never_duplicates(step):
@@ -99,14 +114,14 @@ def test_repeating_an_old_import_never_duplicates(step):
     assert first["created"] == 2
     assert (second["created"], second["unchanged"]) == (0, 2) and (third["created"], third["unchanged"]) == (0, 2)
     with SessionLocal() as db:
-        assert db.query(Complaint).filter(Complaint.notification_no.in_(nos)).count() == 2
+        assert len(complaints_of(db, nos)) == 2
 
 
 def test_mixed_eligible_ineligible_and_every_reason_counted_once(step, monkeypatch):
-    from app.services import tafe_complaints, tafe_sync
+    from app.services import tafe_groups
     day = SOON
     old = TODAY - timedelta(days=90)   # old, but still a complaint: age is never a reason to skip
-    real_apply = tafe_complaints.apply_notification
+    real_place = tafe_groups.place
 
     def make(db):
         _notification(db, "9910000001", day)                                   # created
@@ -118,11 +133,11 @@ def test_mixed_eligible_ineligible_and_every_reason_counted_once(step, monkeypat
         _notification(db, "9910000007", day, dismissed=True)                   # deleted on purpose
         _notification(db, "9910000008", day)                                   # save fails
 
-    def apply(db, n, c=tafe_complaints._LOOKUP):
-        if n.notification_no == "9910000008":
+    def place(db, key, notes, stats):
+        if any(n.notification_no == "9910000008" for n in notes):
             raise ValueError("bad value")
-        return real_apply(db, n, c)
-    monkeypatch.setattr(tafe_sync, "apply_notification", apply)
+        return real_place(db, key, notes, stats)
+    monkeypatch.setattr(tafe_groups, "place", place)
     r, stats, log = step("t-mixed", make, [f"991000000{i}" for i in range(1, 9)])
     assert r["considered"] == 8 == outcome_total(r)                          # every notification: one outcome
     assert (r["created"], r["history"], r["skipped_other"], r["failed"]) == (3, 0, 4, 1)   # failed: apart from skips
@@ -131,12 +146,13 @@ def test_mixed_eligible_ineligible_and_every_reason_counted_once(step, monkeypat
                             "1 complaint deleted on purpose before, 1 TAFE details not read yet. "
                             "1 could not be saved (error).")
     assert (stats["complaints_skipped"], stats["complaints_failed"], stats["complaints_considered"]) == (4, 1, 8)
-    assert any("9910000008 could not be saved: ValueError: bad value" in line for line in log)
+    assert any("9910000008" in line and "could not be saved: ValueError: bad value" in line for line in log)
     from app.db import SessionLocal
     from app.models import Complaint
     with SessionLocal() as db:   # the failed one did not stop the others, and left nothing half-saved
-        assert db.query(Complaint).filter_by(notification_no="9910000001").count() == 1
-        assert db.query(Complaint).filter_by(notification_no="9910000008").count() == 0
+        assert len(complaints_of(db, ["9910000001"])) == 1
+        assert complaints_of(db, ["9910000008"]) == []
+        assert db.query(Complaint).filter_by(group_key="P-9910000008").count() == 0
 
 
 def test_existing_complaints_are_updated_or_unchanged_and_never_duplicated(step):
@@ -157,7 +173,7 @@ def test_existing_complaints_are_updated_or_unchanged_and_never_duplicated(step)
     assert (second["considered"], second["created"], second["updated"], second["unchanged"]) == (2, 0, 1, 1)
     assert second["message"] == "" and stats["complaints_unchanged"] == 1
     with SessionLocal() as db:
-        assert db.query(Complaint).filter(Complaint.notification_no.in_(["9920000001", "9920000002"])).count() == 2
+        assert len(complaints_of(db, ["9920000001", "9920000002"])) == 2
 
 
 def test_an_old_existing_complaint_is_updated_when_tafe_changes_it(step):
@@ -219,7 +235,7 @@ def tafe(admin):
 
 
 def _row(no, day, plant, level="I"):
-    return {"no": no, "type": "A1", "date": day.strftime("%d/%m/%Y"), "part": f"P-{no[-2:]}", "desc": f"PIPE {no[-2:]}",
+    return {"no": no, "type": "A1", "date": day.strftime("%d/%m/%Y"), "part": f"P-{no}", "desc": f"PIPE {no[-2:]}",
             "qty": 1, "lot": "", "plant": plant, "rtype": "Assembly Rejection", "status": "",
             "defects": [f"defect {no}"], "whys": ["why"]}
 
@@ -245,7 +261,7 @@ def test_a_sync_of_old_dates_creates_draft_complaints(admin, tafe):
     from app.db import SessionLocal
     from app.models import Complaint
     with SessionLocal() as db:
-        made = db.query(Complaint).filter(Complaint.notification_no.like("99600000%")).all()
+        made = complaints_of(db, [f"996000000{i}" for i in range(7)])
         assert len(made) == 7 and {c.status_code for c in made} == {"draft"}
 
 

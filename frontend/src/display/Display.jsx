@@ -2,8 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Logo from '../components/Logo'
 import Slide from './Slide'
 import useFeed from './useFeed'
-import { EMBED, SLIDE_SECONDS, SPEED, TvContext } from './tv'
-import '../styles/display.css'
+import { usePreloadNext } from './preload'
+import { reloadHours, takeResume, useSafeReload } from './reload'
+import { EMBED, SLIDE_SECONDS, SPEED, TvContext, forget } from './tv'
 
 // Virtual canvas: always 1920x1080 (true 16:9), scaled to the screen with letterboxing.
 const W = 1920, H = 1080
@@ -11,6 +12,13 @@ const DEFAULT_HOLD = 180 // longest a complaint waits for a video a worker is pl
 const NONE = []
 
 export default function Display() {
+  // A 'soft' reload (used in full-screen mode, where a real reload would leave full screen) rebuilds the whole screen.
+  const [generation, setGeneration] = useState(0)
+  const soft = useCallback(() => { forget(); setGeneration((g) => g + 1) }, [])
+  return <TvScreen key={generation} onSoftReload={soft} />
+}
+
+function TvScreen({ onSoftReload }) {
   const { feed, online, live } = useFeed()
   const complaints = useMemo(() => (feed?.complaints || NONE).filter((c) => Array.isArray(c.parts) && c.parts.length), [feed])
   const [scale, setScale] = useState(() => Math.min(window.innerWidth / W, window.innerHeight / H))
@@ -30,7 +38,15 @@ export default function Display() {
     ]).catch(() => {}).finally(() => document.fonts.ready.then(() => setFontsReady(true)))
   }, [])
 
-  const { index, go, tv, playing } = useRotation(complaints, feed?.settings?.video_max_hold_seconds)
+  const tryReload = useSafeReload({ hours: reloadHours(feed?.settings?.reload_hours), online, onSoft: onSoftReload })
+  const { index, go, tv, playing } = useRotation(complaints, feed?.settings?.video_max_hold_seconds, tryReload)
+  // Nothing published: no rotation, so look for a safe moment every minute.
+  useEffect(() => {
+    if (complaints.length) return undefined
+    const t = setInterval(() => tryReload(null), 60 * 1000)
+    return () => clearInterval(t)
+  }, [complaints.length, tryReload])
+  usePreloadNext(complaints, index)   // the next complaint's photos load while this one is shown
   const c = fontsReady ? complaints[index] : null
   const idle = useIdleCursor()
   return (
@@ -50,8 +66,8 @@ export default function Display() {
  * It restarts when the complaint changes, on Previous / Next, and when a worker uses a gallery or video.
  * A feed update that leaves the shown complaint in place does not touch it.
  */
-function useRotation(list, holdSetting) {
-  const [pos, setPos] = useState({ id: null, index: 0, turn: 0 })
+function useRotation(list, holdSetting, beforeAutoAdvance) {
+  const [pos, setPos] = useState(() => ({ id: takeResume(), index: 0, turn: 0 })) // after a reload: the next complaint
   const [held, setHeld] = useState(false)
   const [playing, setPlaying] = useState(false)
   const found = list.findIndex((c) => c.id === pos.id)
@@ -59,7 +75,7 @@ function useRotation(list, holdSetting) {
   const id = list[index]?.id ?? null
 
   const now = useRef({})
-  now.current = { list, index, hold: Math.max(SLIDE_SECONDS, holdSetting || DEFAULT_HOLD) }
+  now.current = { list, index, hold: Math.max(SLIDE_SECONDS, holdSetting || DEFAULT_HOLD), beforeAutoAdvance }
   const timer = useRef(null)
   const engaged = useRef(new Set()) // videos a worker is playing
   const slot = useRef(null)
@@ -79,7 +95,14 @@ function useRotation(list, holdSetting) {
     clearTimeout(timer.current)
     if (!alive.current) return
     const seconds = engaged.current.size ? now.current.hold : SLIDE_SECONDS
-    timer.current = setTimeout(() => { engaged.current.clear(); setPlaying(false); go(1) }, seconds * SPEED * 1000)
+    timer.current = setTimeout(() => {
+      engaged.current.clear()
+      setPlaying(false)
+      // The only moment a periodic reload may happen: between two complaints, moving on by itself.
+      const { list: l, index: i, beforeAutoAdvance: hook } = now.current
+      if (l.length && hook?.(l[(i + 1) % l.length].id)) return
+      go(1)
+    }, seconds * SPEED * 1000)
   }, [go])
 
   useEffect(() => {

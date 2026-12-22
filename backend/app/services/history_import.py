@@ -5,7 +5,6 @@ import io
 import re
 from datetime import date, datetime
 
-from openpyxl import load_workbook
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -43,6 +42,7 @@ def _text(v, limit=None):
 
 def read_register(data: bytes) -> list[dict]:
     try:
+        from openpyxl import load_workbook  # loaded only when an Excel file is read
         wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     except Exception as e:  # noqa: BLE001 - openpyxl raises many kinds
         raise ImportProblem("The file could not be opened as an Excel workbook (.xlsx).") from e

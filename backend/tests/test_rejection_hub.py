@@ -66,27 +66,30 @@ def test_sync_reads_tafe_and_creates_draft_complaints(admin, tafe):
     run = r.json()
     assert run["status"] == "done", run["log"]
     assert run["stats"]["listed"] == 15 and run["stats"]["details_read"] == 15
-    assert run["stats"]["complaints_created"] == 15
+    assert run["stats"]["complaints_created"] == 15          # every notification counted in a complaint ...
     assert any("more than once" in line for line in run["log"])
     # read-only: only View-only buttons, searches, paging and View Details were ever pressed
     assert tafe.pressed and all(p.endswith(ALLOWED_PRESSES) for p in tafe.pressed), tafe.pressed
     assert not any(p.endswith((":htmlCommandButton", ":htmlCommandButton1")) for p in tafe.pressed)
 
+    # ... but ONE complaint per part number: 1826A12301 has two different TAFE issues (TIPS I + TIPS II) -> 14
     lst = admin.get("/api/admin/complaints?source=tafe&page_size=100", headers=H).json()
-    assert lst["total"] - tafe.before_tafe == 15
-    row = next(x for x in lst["items"] if x["notification_no"] == "6000310814")
-    assert row["status"] == "draft" and row["needs_photos"] and row["tips_level"] == "I"
+    assert lst["total"] - tafe.before_tafe == 14
+    row = next(x for x in lst["items"] if "6000310814" in x["notification_nos"])
+    assert row["status"] == "draft" and row["needs_photos"] and row["complaint_type"] == "multiple" and row["grouped"]
+    assert sorted(row["notification_nos"]) == ["220013456", "6000310814"] and row["part_count"] == 2
     d = admin.get(f"/api/admin/complaints/{row['id']}", headers=H).json()
     assert d["plant"] == "Doddaballapur Plant - 1030"
-    assert d["parts"][0]["part_number"] == "1826A12301"
-    assert d["parts"][0]["description"] == "flanse cylinder welding inclined"   # AI off: TAFE text as it is
-    assert d["parts"][0]["quantity_rejected"] == 1
-    assert d["tafe"]["notification"]["detail"]["fields"]["root_cause"] == "Fixture locator worn at op 90"
-    assert d["tafe"]["notification"]["resp_days"]["days_containment"] == "2"
-    t2 = next(x for x in lst["items"] if x["notification_no"] == "220013456")
-    d2 = admin.get(f"/api/admin/complaints/{t2['id']}", headers=H).json()
-    assert d2["parts"][0]["description"] == "Pitch distance oversize" and d2["tips_level"] == "II" if "tips_level" in d2 else True
-    assert d2["tafe"]["notification"]["detail"]["tables"]["five_why"]["rows"][0] == ["Bending program offset"]
+    p = _part(d, "6000310814")
+    assert p["part_number"] == "1826A12301"
+    assert p["description"] == "flanse cylinder welding inclined"   # AI off: TAFE text as it is
+    assert p["quantity_rejected"] == 1 and p["occurrences"] == 1
+    n = _issue(d, "6000310814")["notifications"][0]
+    assert n["detail"]["fields"]["root_cause"] == "Fixture locator worn at op 90"
+    assert n["resp_days"]["days_containment"] == "2"
+    assert _part(d, "220013456")["description"] == "Pitch distance oversize"
+    n2 = _issue(d, "220013456")["notifications"][0]
+    assert n2["tips_level"] == "II" and n2["detail"]["tables"]["five_why"]["rows"][0] == ["Bending program offset"]
 
 
 def test_second_sync_does_not_duplicate_and_reads_no_details_again(admin, tafe):
@@ -95,7 +98,7 @@ def test_second_sync_does_not_duplicate_and_reads_no_details_again(admin, tafe):
     assert run["status"] == "done"
     assert run["stats"]["complaints_created"] == 0 and run["stats"]["details_read"] == 0
     assert not any(p.endswith(":link") for p in tafe.pressed[before:])
-    assert admin.get("/api/admin/complaints?source=tafe", headers=H).json()["total"] - tafe.before_tafe == 15
+    assert admin.get("/api/admin/complaints?source=tafe", headers=H).json()["total"] - tafe.before_tafe == 14
 
 
 def _complaint(admin, no):
@@ -103,27 +106,40 @@ def _complaint(admin, no):
     return admin.get(f"/api/admin/complaints/{items[0]['id']}", headers=H).json()
 
 
+def _issue(d, no):
+    """The TAFE issue (defect) of a grouped complaint that notification `no` was counted in."""
+    return next(i for i in d["tafe"]["issues"] if any(n["notification_no"] == no for n in i["notifications"]))
+
+
+def _part(d, no):
+    pid = _issue(d, no)["part_id"]
+    return next(p for p in d["parts"] if p["id"] == pid)
+
+
 def test_edited_field_is_locked_and_tafe_change_becomes_a_conflict(admin, tafe):
     d = _complaint(admin, "6000310814")
-    pid = d["parts"][0]["id"]
+    pid = _part(d, "6000310814")["id"]
+    key = f"part.description@{pid}"      # each defect of a grouped complaint has its own lock
     r = admin.put(f"/api/admin/parts/{pid}", json={"description": "Flange of the cylinder welded at an angle"}, headers=H)
     assert r.status_code == 200
-    assert "part.description" in r.json()["tafe"]["locked"]
+    assert key in r.json()["tafe"]["locked"] and r.json()["tafe"]["labels"][key] == "Defect description (defect 2)"
     # TAFE changes both the qty (not locked) and the defect text (locked); details are read again (status changed)
     n = tafe.tips1[0]
     n["qty"], n["status"], n["defects"] = 3, "CLOSED", ["flange cylinder welding inclined 5 deg"]
     run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H).json()
     assert run["status"] == "done"
     d = _complaint(admin, "6000310814")
-    assert d["parts"][0]["quantity_rejected"] == 3                                  # unlocked: updated
-    assert d["parts"][0]["description"] == "Flange of the cylinder welded at an angle"   # locked: kept
-    assert d["tafe"]["conflicts"]["part.description"]["tafe"] == "flange cylinder welding inclined 5 deg"
+    p = _part(d, "6000310814")
+    assert p["quantity_rejected"] == 3                                  # unlocked: updated
+    assert p["description"] == "Flange of the cylinder welded at an angle"   # locked: kept
+    assert d["tafe"]["conflicts"][key]["tafe"] == "flange cylinder welding inclined 5 deg"
+    assert _part(d, "220013456")["description"] == "Pitch distance oversize"   # the other defect is untouched
     # the person chooses TAFE's new text: applied, unlocked, conflict gone
-    r = admin.post(f"/api/admin/complaints/{d['id']}/tafe/use-tafe", json={"field": "part.description"}, headers=H)
+    r = admin.post(f"/api/admin/complaints/{d['id']}/tafe/use-tafe", json={"field": key}, headers=H)
     assert r.status_code == 200
     d = r.json()
-    assert d["parts"][0]["description"] == "flange cylinder welding inclined 5 deg"
-    assert "part.description" not in d["tafe"]["locked"] and not d["tafe"]["conflicts"]
+    assert _part(d, "6000310814")["description"] == "flange cylinder welding inclined 5 deg"
+    assert key not in d["tafe"]["locked"] and not d["tafe"]["conflicts"]
 
 
 def test_session_expiry_signs_in_again(admin, tafe):
@@ -168,20 +184,20 @@ def test_ai_tidy_keeps_numbers_and_sets_category(admin, tafe, fake_anthropic):
     fake.reply = json.dumps({"description": "Thread damage on M5.", "category": "Thread"})
     from app.db import SessionLocal
     from app.models import Complaint
-    from app.services.tafe_complaints import ai_process, jdump, jload
+    from app.services.tafe_complaints import ai_process, part_vals, save_part_vals
     with SessionLocal() as db:
         c = db.get(Complaint, d["id"])
-        v = jload(c.tafe_values, {})
+        v = part_vals(c, c.parts[0])
         v["_ai_pending"] = True
-        c.tafe_values = jdump(v)
+        save_part_vals(c, c.parts[0], v)
         ai_process(db, c, translate=False)
         db.commit()
         assert c.parts[0].description == "Thread damage on M5." and c.parts[0].defect_category == "Thread"
         # a reply that drops a number is refused: TAFE text is kept
         fake.reply = json.dumps({"description": "Thread damage.", "category": "Thread"})
-        v = jload(c.tafe_values, {})
+        v = part_vals(c, c.parts[0])
         v["_ai_pending"] = True
-        c.tafe_values = jdump(v)
+        save_part_vals(c, c.parts[0], v)
         c.parts[0].description = "Thread damage M5"
         warnings = ai_process(db, c, translate=False)
         assert c.parts[0].description == "Thread damage M5" and warnings
@@ -321,8 +337,9 @@ def test_root_cause_suggestion_is_removed(admin, tafe):
 def test_repeat_warning_and_tips2_description(admin, tafe):
     # TIPS II details now open the way the live portal does (hiddenCommand + keyid, 303 redirect)
     d = _complaint(admin, "220013456")
-    assert d["parts"][0]["description"] == "Pitch distance oversize"
-    # part 1826A12301: 3 register rows (40-90 days ago) + TIPS I 6000310814 are EARLIER complaints
+    assert _part(d, "220013456")["description"] == "Pitch distance oversize"
+    # part 1826A12301: 3 register rows (40-90 days ago) are EARLIER complaints (TIPS I 6000310814 is counted in
+    # this same complaint, so it is not an earlier one)
     assert d["repeat"]["count_6m"] >= 3 and "Leak" in d["repeat"]["categories"]
     feed = admin.get("/api/public/display").json()
     assert all("repeat" in x for x in (feed.get("complaints") or feed.get("items") or []))
@@ -361,7 +378,7 @@ def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic)
     run = admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H).json()
     assert any("no defect text" in line for line in run["log"])
     d = _complaint(admin, "6000399999")
-    assert d["parts"][0]["description"].startswith("[Waiting")
+    assert _part(d, "6000399999")["description"].startswith("[Waiting")   # a third defect of the part's complaint
     # AI writes the probable defect from the part's history, and Hindi / Tamil at the same time
     fake, _ = fake_anthropic
     fake.mode = "ok"
@@ -383,15 +400,17 @@ def test_missing_tafe_text_is_retried_and_estimated(admin, tafe, fake_anthropic)
         prompt = [r for r in fake.requests if "EARLIER COMPLAINTS" in str(r["body"])][-1]["body"]["messages"][0]["content"]
         assert "Pipe line adapter joint leak observed" in prompt   # the register history was used
         d = _complaint(admin, "6000399999")
-        p = d["parts"][0]
+        p = _part(d, "6000399999")
         assert p["description"] == "Probable defect: Leak at the brazed pipe joint." and p["defect_category"] == "Leak"
         assert p["translation_state"] == "approved" and p["hindi_translation_state"] == "approved"
-        assert d["tafe"]["description_estimated"] and d["tafe"]["estimate"]["confidence"] == "medium"
+        issue = _issue(d, "6000399999")
+        assert issue["description_estimated"] and issue["estimate"]["confidence"] == "medium"
         # TAFE's real text arrives later: it replaces the estimate
         st.tips1[-1]["defects"] = ["Brazing joint leak at nut end"]
         admin.post("/api/admin/sync/start", json={"confirmed": True, "confirm_large": True, "days": 30}, headers=H)
         d = _complaint(admin, "6000399999")
-        assert d["parts"][0]["description"] == "Brazing joint leak at nut end" and not d["tafe"]["description_estimated"]
+        assert _part(d, "6000399999")["description"] == "Brazing joint leak at nut end"
+        assert not _issue(d, "6000399999")["description_estimated"]
     finally:
         s.auto_translate, s.auto_approve_translations = old
         set_mode(None)
@@ -405,31 +424,32 @@ def test_description_fits_two_tv_lines_and_invented_numbers_are_dropped(admin, t
     from app.db import SessionLocal
     from app.models import Complaint
     from app.services.ai_assist import TV_CHARS, two_lines
-    from app.services.tafe_complaints import DESC_VERSION, ai_process, jdump, jload, needs_upgrade
+    from app.services.tafe_complaints import DESC_VERSION, ai_process, needs_upgrade, part_vals, save_part_vals
     with SessionLocal() as db:
         c = db.get(Complaint, d["id"])
-        v = jload(c.tafe_values, {})
+        part = c.parts[0]
+        v = part_vals(c, part)
         original = v["part.description"]
         nums = __import__("re").findall(r"\d+", original)
         fake.reply = json.dumps({"defect": original, "category": "Thread", "impact": "The nut cannot be fitted"})
         v["_ai_pending"] = True
-        c.tafe_values = jdump(v)
+        save_part_vals(c, part, v)
         ai_process(db, c, translate=False)
         db.commit()
         text = c.parts[0].description
         assert text.endswith("The nut cannot be fitted.") and all(n in text for n in nums) and len(text) <= TV_CHARS
-        assert jload(c.tafe_values, {})["_desc_v"] == DESC_VERSION and not needs_upgrade(c)
+        assert part_vals(c, part)["_desc_v"] == DESC_VERSION and not needs_upgrade(c)
         # an explanation with a number TAFE never gave is left out; the defect sentence is still used
         fake.reply = json.dumps({"defect": original, "category": "Thread", "impact": "Torque was 987654 Nm."})
-        v = jload(c.tafe_values, {})
+        v = part_vals(c, part)
         v["_ai_pending"] = True
-        c.tafe_values = jdump(v)
+        save_part_vals(c, part, v)
         warnings = ai_process(db, c, translate=False)
         assert "987654" not in c.parts[0].description and any("987654" in w for w in warnings)
         # descriptions from older prompts are rewritten on the next sync
-        v = jload(c.tafe_values, {})
+        v = part_vals(c, part)
         v["_desc_v"] = 2
-        c.tafe_values = jdump(v)
+        save_part_vals(c, part, v)
         assert needs_upgrade(c)
     # notes about missing data never reach the TV, and the text stays within 2 lines
     assert two_lines("Probable defect: Leak at the brazed joint",

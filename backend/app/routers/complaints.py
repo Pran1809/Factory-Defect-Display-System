@@ -12,7 +12,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..models import (
     ARCHIVED, DRAFT, MULTIPLE, PUBLISHED, SINGLE, UNPUBLISHED,
-    Complaint, DefectivePart, HindiTranslation, MediaAttachment, TamilTranslation,
+    Complaint, DefectivePart, HindiTranslation, MediaAttachment, TafeNotification, TamilTranslation,
 )
 from ..services.auto_translate import auto_translate
 from ..services.tafe_complaints import COMPLAINT_FIELDS, ai_process, keep_mine, lock_fields, use_tafe_value
@@ -97,7 +97,10 @@ def list_complaints(
                               Complaint.notification_no.ilike(like),
                               Complaint.customer_name.ilike(like), Complaint.part_name.ilike(like),
                               Complaint.part_number.ilike(like), Complaint.batch_number.ilike(like),
-                              Complaint.drawing_number.ilike(like), Complaint.machine_number.ilike(like), in_parts))
+                              Complaint.drawing_number.ilike(like), Complaint.machine_number.ilike(like), in_parts,
+                              # every TAFE notification counted in the complaint (grouped complaints have several)
+                              exists().where(TafeNotification.complaint_id == Complaint.id)
+                              .where(TafeNotification.notification_no.ilike(like))))
     if status == "pending":
         stmt = stmt.where(Complaint.status_code.in_([DRAFT, UNPUBLISHED]))
     elif status == "active":
@@ -140,7 +143,6 @@ def list_complaints(
 def create_complaint(body: ComplaintIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
     c = Complaint(complaint_type=body.complaint_type, plant=body.plant, material=body.material,
                   inspection_date=body.inspection_date, quantity_supplied=body.quantity_supplied,
-                  customer_requirements=body.customer_requirements,
                   status_code=DRAFT, created_by_id=admin.id, updated_by_id=admin.id)
     c.complaint_code = next_complaint_code(db, datetime.now().year)
     c.parts = [DefectivePart(sort_order=i, **p.model_dump()) for i, p in enumerate(body.parts)]
@@ -191,14 +193,10 @@ def update_complaint(complaint_id: int, body: ComplaintUpdate, db: Session = Dep
 @router.delete("/complaints/{complaint_id}")
 def delete_complaint(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
     c = load(db, complaint_id, lock=True)
-    files = [(m.stored_filename, m.storage_backend) for m in c.media] + [(p.stored_filename, p.storage_backend) for p in c.photos]
     was_published, code = c.status_code == PUBLISHED, c.complaint_code
-    if c.source == "tafe" and c.tafe_notification is not None:
-        # deleted on purpose: the next TAFE sync must not create it again
-        from ..services.tafe_complaints import jdump, jload
-        n = c.tafe_notification
-        n.detail = jdump({**jload(n.detail, {}), "_dismissed": True})
-    db.delete(c)
+    # deleted on purpose: the next TAFE sync must not create it again (every notification counted in it)
+    from ..services.tafe_complaints import discard_complaint
+    files = discard_complaint(db, c)
     db.commit()
     storage.delete_stored(files)
     if was_published:
@@ -290,6 +288,26 @@ def tafe_keep_mine(complaint_id: int, body: TafeFieldIn, db: Session = Depends(g
 def tafe_ai_now(complaint_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
     """Tidy the TAFE text with AI again and draft Hindi and Tamil now."""
     c = _tafe_complaint(db, complaint_id)
+    from ..services.tafe_complaints import PENDING_DESC, is_grouped, locked, part_vals, pkey, save_part_vals, tafe_parts
+    if is_grouped(c):
+        # every TAFE defect: tidy TAFE's text again, or (no TAFE text) write the probable description again
+        from ..services.description_estimate import estimate_for_part
+        warnings, estimated = [], False
+        for part in tafe_parts(c):
+            vals = part_vals(c, part)
+            if vals.get("part.description"):
+                vals["_ai_pending"] = True
+                save_part_vals(c, part, vals)
+            elif pkey(c, part, "part.description") not in locked(c):
+                vals.pop("_estimate_tried", None)
+                save_part_vals(c, part, vals)
+                part.description = PENDING_DESC
+                warnings += estimate_for_part(db, c, part)
+                estimated = True
+        warnings += ai_process(db, c)
+        touch(c, admin)
+        return finish(db, c, admin, affects_display=estimated and c.status_code == PUBLISHED,
+                      extra={"warnings": warnings})
     from ..services.tafe_complaints import jdump, jload
     vals = jload(c.tafe_values, {})
     if not vals.get("part.description"):

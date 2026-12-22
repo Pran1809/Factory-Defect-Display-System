@@ -4,12 +4,12 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from ..db import get_db
-from ..config import get_settings
+from ..db import get_db, utcnow
+from ..config import get_settings, on_vercel
 from ..models import PUBLISHED, Complaint, ComplaintPhoto, DefectivePart, MediaAttachment
 from ..security import admin_from_request
 from ..serializers import display_json
@@ -42,18 +42,36 @@ def health():
 
 
 @router.get("/api/public/display")
-def display_feed(db: Session = Depends(get_db)):
+def display_feed(request: Request, db: Session = Depends(get_db)):
     rows = db.execute(
         select(Complaint).where(Complaint.status_code == PUBLISHED)
         .options(selectinload(Complaint.parts).selectinload(DefectivePart.translations),
                  selectinload(Complaint.parts).selectinload(DefectivePart.hindi_translations),
-                 selectinload(Complaint.media))
+                 selectinload(Complaint.media), selectinload(Complaint.tafe_notifications))
         .order_by(Complaint.published_at.desc(), Complaint.id.desc())
     ).scalars().all()
-    items = [display_json(c) for c in rows if not display_blockers(c)]  # defence in depth
-    version = hashlib.sha256(json.dumps(items, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
-    return {"version": version, "complaints": items,
-            "settings": {"video_max_hold_seconds": get_settings().tv_video_max_hold_seconds}}
+    from ..services.tafe_groups import is_expired
+    now = utcnow()
+    # defence in depth; an expired TAFE complaint leaves the TV at once (the next sync also archives it)
+    shown = [c for c in rows if not display_blockers(c) and not is_expired(c, now)]
+    from ..services.repeat import RepeatIndex
+    repeats = RepeatIndex.for_complaints(db, shown)   # two queries for the whole feed, not two per part
+    items = [display_json(c, repeats) for c in shown]
+    s = get_settings()
+    settings = {"video_max_hold_seconds": s.tv_video_max_hold_seconds,
+                # Vercel functions cannot keep a WebSocket open: the TV must not keep trying there.
+                "live_updates": not on_vercel(),
+                "poll_seconds": s.tv_poll_seconds, "reload_hours": s.tv_reload_hours}
+    # The settings are part of the version, so a TV also picks up a changed setting (not only new complaints).
+    payload = json.dumps({"complaints": items, "settings": settings}, sort_keys=True, ensure_ascii=False)
+    version = hashlib.sha256(payload.encode()).hexdigest()[:16]
+    # Each TV asks every minute. When nothing changed, answer "304 Not Modified" with no body: the browser keeps
+    # using the copy it already has (no-cache = always ask, never use it without asking).
+    tag = f'"{version}"'
+    headers = {"ETag": tag, "Cache-Control": "no-cache"}
+    if tag in [t.strip() for t in request.headers.get("if-none-match", "").split(",")]:
+        return Response(status_code=304, headers=headers)
+    return JSONResponse({"version": version, "complaints": items, "settings": settings}, headers=headers)
 
 
 @router.get("/api/photos/{photo_id}/file")

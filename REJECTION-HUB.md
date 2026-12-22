@@ -14,21 +14,38 @@ still works: the TV display, the public dashboard, Hindi and Tamil, and photos m
 
 ---
 
-## 1. How the daily sync works
+## 1. How the weekly sync works (since 18/12/2026)
 
-1. At **07:00 and 13:00 India time** (`TAFE_SYNC_TIMES`) the server signs in to TAFE Channel with `TAFE_USER` /
-   `TAFE_PASS`.
-2. For each plant (`TAFE_PLANTS`) it searches the last `TAFE_SYNC_DAYS` days of:
+1. Every **Sunday at 17:00 India time** (`TAFE_SYNC_WEEKDAY=sun`, `TAFE_SYNC_TIMES=17:00`) the server signs in to
+   TAFE Channel with `TAFE_USER` / `TAFE_PASS`. On Vercel the crons in `vercel.json` call it on Sundays at 17:00,
+   18:00, 19:00 and 20:00; the later calls continue or retry the same run (on the Hobby plan a call can come at any
+   minute of its hour).
+2. It reads the **last 8 days** (`TAFE_WEEKLY_DAYS`), Sunday to Sunday, for each plant (`TAFE_PLANTS`):
    - **TIPS methodologies – CAPA → TIPS I (Closed+Open, View only)**: the list, then *View Details* of each new or
      changed notification (defect description, qty, root cause, CAPA);
    - **TIPS II (View only)**: the list and its read-only 8D report (defect, 5-why, action plan);
    - **Rejection Notfn Resp time analysis**: TIPS I / II and the *No of days* columns.
-3. New notifications become **draft complaints** (one part each). Existing ones are updated if TAFE changed something.
-4. If `TAFE_AUTO_AI=true` and AI is available, the AI tidies TAFE's short text into one clear English sentence and
-   picks a defect category. It also drafts Hindi and Tamil, which still need approval.
-   - TAFE's original text is always kept.
-   - If the AI changes or drops a number or a part number, its text is refused and TAFE's text is used.
-5. A person adds photos, checks the text and clicks **Publish**. Nothing reaches the TVs without that click.
+   Last week's Sunday is read again so nothing posted after last week's run is missed. A notification read twice is
+   recognised and **never counted twice**.
+3. Notifications become complaints **grouped by part number**:
+   - one **multi-defect** complaint per part number (never single-part);
+   - reports of the **same issue** are cumulated into one defect: how many times it was reported, the **total rejected
+     quantity**, every notification number and plant. AI decides what is the same issue (`TAFE_GROUP_WITH_AI`,
+     needs `TAFE_AUTO_AI` and an AI key); without AI, similar wording decides (different codes such as M5 / M6 are
+     different issues);
+   - at most **3 defects** per complaint (`TAFE_ISSUES_PER_COMPLAINT`); a 4th issue starts a second complaint;
+   - the next week's reports join the part's complaint while it is active. A **repeat** only raises the count and
+     quantity: a published complaint stays on the TV (its 3 weeks start again). A **new issue** takes a published
+     complaint off the TV until a person checks the new defect and publishes it again;
+   - everything is a **draft** until a person publishes it.
+4. If `TAFE_AUTO_AI=true` and AI is available, the AI tidies TAFE's text, picks a defect category and drafts Hindi and
+   Tamil for each defect. TAFE's original text is always kept; a reply that changes a number is refused.
+5. **Expiry:** a published TAFE complaint leaves the TV **21 days** after publishing (`TAFE_EXPIRY_DAYS`). It is
+   hidden from the TV at once and archived by the next sync; it can be restored from the archive. Complaints typed
+   in by hand never expire.
+6. Complaints made one per notification before 18/12/2026 keep working as before and are never regrouped.
+7. The daily mode is still available: `TAFE_SYNC_WEEKDAY=` (empty) and `TAFE_SYNC_TIMES=07:00,13:00` read yesterday
+   only, twice a day (then change the crons in `vercel.json` too).
 
 **Read-only on TAFE, enforced in code.** The reader presses only the two *View only* buttons, and only after checking
 that their label says "View only". The **(Open)** buttons, which lead to the editable RCA/CAPA screens, are never
@@ -169,3 +186,14 @@ Follow `DEPLOY-VERCEL.md` for the settings, with these differences:
   - the sign-in form;
   - opening TIPS II details. The report could not confirm the `keyid` there, so the reader tries the row's link first
     and the details page address second.
+
+## TAFE complaints nobody publishes
+
+A TAFE complaint that is still a **draft**, or was **taken off the TV**, is deleted automatically at the
+first sync on or after **7 days** (`TAFE_DRAFT_DAYS`) from its last change, counted in IST days.
+
+- A new TAFE report for the same part, or any edit by a person, restarts the 7 days.
+- Hand-typed complaints and published complaints are never touched (published ones follow the 21-day expiry).
+- The complaint list and the complaint page show the date ("Deleted … if not published").
+- Its TAFE notifications are marked as deleted, so the sync does not make it again by itself.
+  The run card on the Sync page has **Let the sync bring them back** to undo it.

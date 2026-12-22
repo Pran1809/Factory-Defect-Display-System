@@ -461,3 +461,57 @@
 .tr-history li p { margin: 4px 0 0; white-space: pre-wrap; }
 .settings-modes { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
 .settings-modes label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--paper); cursor: pointer; }
+
+/* grouped TAFE complaint: one block per defect (weekly sync) */
+.tafe-issue { border-top: 1px solid var(--line, #e5e7eb); margin-top: 14px; padding-top: 10px; }
+.tafe-issue h3 { font-size: 15px; margin: 0 0 6px; }
+
+/* ---------- responsive: tablets and phones (same look, nothing redesigned) ---------- */
+.admin-nav a { white-space: nowrap; }
+.check-filter input { width: auto; flex: none; }
+/* Below ~1200px the six menu links no longer fit beside the logo: they move to their own row under it and
+   scroll sideways if needed (also on phones, where the menu used to be hidden and the other pages unreachable). */
+@media (max-width: 1200px) {
+  .admin-bar { flex-wrap: wrap; height: auto; min-height: 60px; padding: 8px 20px 0; row-gap: 0; }
+  .admin-bar > .wordmark, .admin-bar > .user-menu, .admin-bar > .btn { margin-bottom: 8px; }
+  .admin-nav {
+    display: flex; order: 10; flex: 1 0 100%; overflow-x: auto; padding: 2px 0 8px; margin: 0 -4px;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity;
+  }
+  .admin-nav::-webkit-scrollbar { display: none; }
+  .admin-nav a { scroll-snap-align: start; }
+}
+@media (max-width: 760px) {
+  .admin-bar { padding: 8px 16px 0; justify-content: flex-start; }
+  .admin-nav { display: flex; }
+  /* one label column, the cell's content stacked in the other (it used to sit side by side and run off) */
+  .table td[data-label] { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 0 12px; align-items: start; justify-items: start; }
+  .table td[data-label]::before { grid-column: 1; grid-row: 1 / span 12; min-width: 0; }
+  .table td { overflow-wrap: anywhere; }
+}
+/* Tablets: the list table is wider than the screen; each complaint becomes a card with two columns of fields. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .table thead { display: none; }
+  .table, .table tbody { display: block; width: 100%; }
+  .table tr { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; padding: 14px 18px; border-bottom: 1px solid var(--line-soft); }
+  .table tbody tr:last-child { border-bottom: 0; }
+  .table td { border: 0; padding: 5px 0; min-width: 0; overflow-wrap: anywhere; }
+  .table td[data-label] { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 0 12px; align-items: start; justify-items: start; }
+  .table td[data-label]::before { content: attr(data-label); grid-column: 1; grid-row: 1 / span 12; color: var(--steel); font-size: var(--t-xs); padding-top: 2px; }
+  .table td:not([data-label]) { grid-column: 1 / -1; }
+  .row-actions { text-align: left; padding-top: 10px !important; }
+  .row-actions > * { margin: 0 6px 0 0; }
+}
+/* Small phones: logo, "New complaint" and the account button stay on one line. */
+@media (max-width: 420px) {
+  .admin-bar { gap: 8px; }
+  .admin-bar .logo img { height: 22px; }
+  .admin-bar > .btn { padding-left: 10px; padding-right: 10px; }
+}
+/* Sync page: two panels side by side only when each has room for its schedule text. */
+@media (max-width: 900px) { .sync-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Complaint editor on a phone: the part's details go under its title instead of a narrow third column. */
+@media (max-width: 560px) {
+  .part-toggle { flex-wrap: wrap; row-gap: 2px; }
+  .part-toggle > .muted { flex: 1 0 100%; padding-left: 40px; }
+}

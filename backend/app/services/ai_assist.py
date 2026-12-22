@@ -1,5 +1,6 @@
 """AI help for TAFE notifications: turn TAFE's short defect text into one clear English sentence and pick a
-defect category. The TAFE original is always kept; if the AI changes a number or part number, its text is refused."""
+defect category. The TAFE original is always kept; if the AI changes a number or part number, its text is refused.
+A long TAFE remark (paperwork around the defect) may be reduced to the defect itself; its measurements must stay."""
 import json
 import logging
 import re
@@ -22,6 +23,11 @@ Write two things:
 2. "impact": at most ONE very short sentence (max 12 words) saying why this is a problem for TAFE, for example
    "Oil leaks from the joint on the tractor." or "The pipe cannot be fitted on the assembly line." Use only what
    clearly follows from the defect or from where TAFE found it. If nothing clear follows, give "".
+
+Long TAFE texts: sometimes TAFE's text is a long remark with paperwork (store / notification numbers, invoice,
+LR, vehicle, transporter, supplier, document dates, quantities on the invoice). Then leave the paperwork out and
+write ONLY what is wrong with the part (for example "Pipe received bare, without painting."). Measurements,
+tolerances, thread sizes and units of the defect must still be kept exactly.
 
 Rules (strict):
 - defect + impact together at most 30 words. Simple English that a shop-floor worker understands.
@@ -63,6 +69,23 @@ def two_lines(main: str, extra: str = "", limit: int = TV_CHARS) -> str:
 
 
 NUMBER = re.compile(r"\d+(?:[.,/]\d+)*")
+# A TAFE text longer than this cannot be shown on the TV as it is: it is usually a remark full of paperwork
+# (invoice, LR, vehicle, store notification numbers). Then the AI may leave those numbers out, but never the
+# measurements, tolerances or thread sizes of the defect, and it may never add a number.
+LONG_TEXT = 200
+MEASURE = re.compile(
+    r"(?:[±]\s*|\+/-\s*)?\d+(?:[.,]\d+)?\s*(?:(?:mm|cm|deg|degrees?|kgf|kg|bar|psi|nm|n-m|mpa|microns?|µm|um)\b|°|%)"
+    r"|[±]\s*\d+(?:[.,]\d+)?|\+/-\s*\d+(?:[.,]\d+)?|\bm\d+(?:\s*x\s*\d+(?:[.,]\d+)?)?\b", re.I)
+
+
+def must_keep(original: str) -> list[str]:
+    """The numbers of a LONG TAFE text that the tidied defect must keep: measurements, tolerances, thread sizes."""
+    out = []
+    for m in MEASURE.finditer(original or ""):
+        for n in NUMBER.findall(m.group(0)):
+            if n not in out:
+                out.append(n)
+    return out
 
 
 @dataclass
@@ -116,10 +139,15 @@ def tidy_defect(original: str, part_desc: str | None = None, part_number: str | 
     warnings = []
     # whole numbers and codes must be kept: "15" is NOT kept when the AI wrote "115"
     have = _numbers(desc)
-    lost = [n for n in dict.fromkeys(NUMBER.findall(original)) if n not in have]
-    words = set(re.findall(r"\b[0-9A-Za-z]+\b", desc.upper()))
-    ids = [w for w in re.findall(r"\b[0-9A-Z]{6,}\b", original.upper()) if any(ch.isdigit() for ch in w)]
-    lost += [w for w in ids if w not in words and w not in lost]
+    long_text = len(original) > LONG_TEXT
+    if long_text:
+        # a long remark: only the defect's measurements, tolerances and thread sizes must be kept
+        lost = [n for n in must_keep(original) if n not in have]
+    else:
+        lost = [n for n in dict.fromkeys(NUMBER.findall(original)) if n not in have]
+        words = set(re.findall(r"\b[0-9A-Za-z]+\b", desc.upper()))
+        ids = [w for w in re.findall(r"\b[0-9A-Z]{6,}\b", original.upper()) if any(ch.isdigit() for ch in w)]
+        lost += [w for w in ids if w not in words and w not in lost]
     new = _numbers(desc) - _numbers(original)
     if new and not lost:
         lost = [f"added {n}" for n in sorted(new)[:4]]
@@ -127,6 +155,9 @@ def tidy_defect(original: str, part_desc: str | None = None, part_number: str | 
         warnings.append("AI changed or dropped " + (", ".join(lost[:4]) if lost else "the text")
                         + ", so the TAFE text is used as it is.")
         return TidyResult(original, cat, False, model, warnings)
+    if long_text and len(_numbers(desc)) < len(set(NUMBER.findall(original))):
+        warnings.append("TAFE's text was long: the AI kept only the defect and left out paperwork such as invoice, "
+                        "vehicle and document numbers. TAFE's full text is kept below.")
     if extra:
         new = _numbers(extra) - _numbers(user)
         if new:

@@ -58,7 +58,65 @@ def values_from(n: TafeNotification) -> dict:
     }
 
 
+# ---------------------------------------------------------------- one defect's TAFE state
+# A complaint made per notification (before the weekly grouping) keeps everything in Complaint.tafe_values with
+# keys "part.description" etc. (its one part). A GROUPED complaint (group_key set) keeps the complaint fields there and
+# each defect's TAFE values in DefectivePart.tafe_values; locks and conflicts of a defect field are stored on the
+# complaint as "part.description@<part id>".
+
+def is_grouped(c: Complaint) -> bool:
+    return bool(c.group_key)
+
+
+def pkey(c: Complaint, part: DefectivePart, key: str) -> str:
+    """The lock / conflict key of a defect field."""
+    return f"{key}@{part.id}" if is_grouped(c) and key.startswith("part.") else key
+
+
+def split_key(key: str) -> tuple[str, int | None]:
+    base, _, pid = key.partition("@")
+    return base, (int(pid) if pid.isdigit() else None)
+
+
+def part_vals(c: Complaint, part: DefectivePart | None) -> dict:
+    if is_grouped(c) and part is not None:
+        return jload(part.tafe_values, {})
+    return jload(c.tafe_values, {})
+
+
+def save_part_vals(c: Complaint, part: DefectivePart, vals: dict) -> None:
+    if is_grouped(c):
+        part.tafe_values = jdump(vals)
+    else:
+        c.tafe_values = jdump(vals)
+
+
+def tafe_parts(c: Complaint) -> list[DefectivePart]:
+    """The defects that carry TAFE values: the first part of a per-notification complaint, every TAFE issue of a
+    grouped one (a part a person added by hand has none)."""
+    if is_grouped(c):
+        return [p for p in c.parts if p.tafe_values]
+    return c.parts[:1] if c.parts and c.tafe_values else []
+
+
+def label_of(c: Complaint, key: str) -> str:
+    base, pid = split_key(key)
+    text = LABELS.get(base, base)
+    if pid is not None:
+        n = next((i for i, p in enumerate(c.parts, 1) if p.id == pid), None)
+        text += f" (defect {n})" if n else ""
+    return text
+
+
+def part_of(c: Complaint, key: str) -> DefectivePart | None:
+    base, pid = split_key(key)
+    if pid is not None:
+        return next((p for p in c.parts if p.id == pid), None)
+    return c.parts[0] if c.parts else None
+
+
 def _get(c: Complaint, part: DefectivePart, key: str):
+    key = split_key(key)[0]
     if key.startswith("part."):
         return getattr(part, key[5:])
     v = getattr(c, key)
@@ -66,6 +124,7 @@ def _get(c: Complaint, part: DefectivePart, key: str):
 
 
 def _set(c: Complaint, part: DefectivePart, key: str, value) -> None:
+    key = split_key(key)[0]
     if key.startswith("part."):
         if key == "part.description" and not value:
             value = PENDING_DESC
@@ -161,70 +220,100 @@ def apply_notification(db: Session, n: TafeNotification, complaint=_LOOKUP) -> t
 
 
 def ai_process(db: Session, c: Complaint, translate: bool = True) -> list[str]:
-    """Tidy the TAFE text with AI, choose a category, and draft Hindi and Tamil (not approved). Returns warnings."""
+    """Tidy the TAFE text with AI, choose a category, and draft Hindi and Tamil (not approved). Returns warnings.
+    Every TAFE defect of the complaint that waits for it is processed (one for a per-notification complaint)."""
     from .ai_assist import tidy_defect
-    vals = jload(c.tafe_values, {})
-    if not c.parts:
-        return []
-    part = c.parts[0]
-    warnings = []
+    warnings, done = [], []
     lock = locked(c)
-    original = vals.get("part.description")
-    if vals.get("_ai_pending") and original:
+    for part in tafe_parts(c):
+        vals = part_vals(c, part)
+        original = vals.get("part.description")
+        if not (vals.get("_ai_pending") and original):
+            continue
         res = tidy_defect(original, c.part_name, part.part_number, notification_type_label(c.notification_type),
                           context=explain_context(db, c, part))
         warnings += res.warnings
-        if "part.description" not in lock and res.used_ai:
+        if pkey(c, part, "part.description") not in lock and res.used_ai:
             part.description = res.description
-        if "part.defect_category" not in lock and res.category:
+        if pkey(c, part, "part.defect_category") not in lock and res.category:
             part.defect_category = res.category
         vals["_ai_pending"] = False
         vals["_ai_warnings"] = res.warnings
         vals["_description_by_ai"] = res.used_ai
         vals["_desc_v"] = DESC_VERSION
-        c.tafe_values = jdump(vals)
+        save_part_vals(c, part, vals)
         part.updated_at = utcnow()
+        done.append(part)
         db.flush()
     if translate:
         from .auto_translate import auto_translate
-        warnings += auto_translate(db, c, [part], None)
+        targets = done or tafe_parts(c) or c.parts[:1]
+        warnings += auto_translate(db, c, targets, None)
     return warnings
 
 
 DESC_VERSION = 3  # 3: defect + why it is a problem, max 2 TV lines (2: longer explanation, 1: one sentence)
 
 
+def part_notifications(c: Complaint, part: DefectivePart) -> list[TafeNotification]:
+    """The TAFE notifications counted in this defect."""
+    if is_grouped(c):
+        return [n for n in c.tafe_notifications if n.part_id == part.id]
+    n = c.tafe_notification
+    return [n] if n is not None else []
+
+
 def explain_context(db: Session, c: Complaint, part: DefectivePart) -> list[str]:
     """Facts the AI may use to say why the defect is a problem: where TAFE found it and how many."""
-    n = c.tafe_notification
+    ns = part_notifications(c, part)
     out = []
-    if n and n.rejection_type:
-        out.append(f"Where TAFE found it: {n.rejection_type}")
+    kinds = sorted({n.rejection_type for n in ns if n.rejection_type})
+    if kinds:
+        out.append("Where TAFE found it: " + ", ".join(kinds))
     if c.plant:
         out.append(f"TAFE plant: {plant_label(c.plant) or c.plant}")
     if part.quantity_rejected is not None:
         out.append(f"Rejected quantity: {part.quantity_rejected}")
+    if len(ns) > 1:
+        out.append(f"Reported by TAFE {len(ns)} times")
     return out
 
 
 def needs_upgrade(c: Complaint) -> bool:
     """TAFE text tidied by an older, shorter prompt: write the fuller version (unless a person edited it)."""
-    vals = jload(c.tafe_values, {})
-    return (bool(c.parts) and bool(vals.get("part.description")) and not vals.get("_ai_pending")
-            and vals.get("_desc_v", 1) < DESC_VERSION and "part.description" not in locked(c))
+    lock = locked(c)
+    for part in tafe_parts(c):
+        vals = part_vals(c, part)
+        if (vals.get("part.description") and not vals.get("_ai_pending") and vals.get("_desc_v", 1) < DESC_VERSION
+                and pkey(c, part, "part.description") not in lock):
+            return True
+    return False
+
+
+def mark_upgrade(c: Complaint) -> None:
+    """Queue the defects written by an older prompt for a rewrite (needs_upgrade)."""
+    lock = locked(c)
+    for part in tafe_parts(c):
+        vals = part_vals(c, part)
+        if (vals.get("part.description") and not vals.get("_ai_pending") and vals.get("_desc_v", 1) < DESC_VERSION
+                and pkey(c, part, "part.description") not in lock):
+            vals["_ai_pending"] = True
+            save_part_vals(c, part, vals)
 
 
 def needs_ai(c: Complaint) -> bool:
-    vals = jload(c.tafe_values, {})
-    return bool(vals.get("_ai_pending"))
+    return any(part_vals(c, p).get("_ai_pending") for p in tafe_parts(c))
 
 
 # ---------------------------------------------------------------- person edits
 
-def lock_fields(c: Complaint, keys: list[str]) -> None:
-    """A person edited these fields: later syncs keep the person's value."""
+def lock_fields(c: Complaint, keys: list[str], part: DefectivePart | None = None) -> None:
+    """A person edited these fields: later syncs keep the person's value. `part`: the defect the part.* keys
+    belong to (needed for grouped complaints, whose every defect has its own TAFE values)."""
     if c.source != TAFE or not keys:
         return
+    if part is not None:
+        keys = [pkey(c, part, k) for k in keys]
     lock = locked(c) | set(keys)
     c.locked_fields = jdump(sorted(lock))
     conf = conflicts(c)
@@ -234,12 +323,15 @@ def lock_fields(c: Complaint, keys: list[str]) -> None:
 
 
 def use_tafe_value(db: Session, c: Complaint, key: str, admin_id: int) -> None:
-    vals = jload(c.tafe_values, {})
-    if key not in vals:
+    base, pid = split_key(key)
+    part = part_of(c, key)
+    if part is None:
         raise KeyError(key)
-    part = c.parts[0]
+    vals = part_vals(c, part) if base.startswith("part.") else jload(c.tafe_values, {})
+    if base not in vals:
+        raise KeyError(key)
     conf = conflicts(c)
-    value = conf.get(key, {}).get("tafe", vals.get(key))
+    value = conf.get(key, {}).get("tafe", vals.get(base))
     upgrade_legacy_hashes(c)
     _set(c, part, key, value)
     lock = locked(c)
@@ -248,35 +340,74 @@ def use_tafe_value(db: Session, c: Complaint, key: str, admin_id: int) -> None:
     conf.pop(key, None)
     c.tafe_conflicts = jdump(conf) if conf else None
     revoke_approval_if_changed(db, c, admin_id)
-    record_event(db, c, "tafe_value_used", admin_id, note=f"{LABELS.get(key, key)}: TAFE value restored")
+    record_event(db, c, "tafe_value_used", admin_id, note=f"{label_of(c, key)}: TAFE value restored")
 
 
 def keep_mine(db: Session, c: Complaint, key: str, admin_id: int) -> None:
     conf = conflicts(c)
     conf.pop(key, None)
     c.tafe_conflicts = jdump(conf) if conf else None
-    record_event(db, c, "tafe_change_ignored", admin_id, note=f"{LABELS.get(key, key)}: kept the edited value")
+    record_event(db, c, "tafe_change_ignored", admin_id, note=f"{label_of(c, key)}: kept the edited value")
+
+
+def _notification_json(n: TafeNotification) -> dict:
+    return {
+        "notification_no": n.notification_no, "notification_date": n.notification_date.isoformat() if n.notification_date else None,
+        "notification_type": n.notification_type, "tips_level": n.tips_level, "status": n.status,
+        "plant_code": n.plant, "qty": n.qty, "uom": n.uom, "lot_no": n.lot_no, "priority_type": n.priority_type,
+        "rejection_type": n.rejection_type, "defects": jload(n.defect_texts, []), "detail": jload(n.detail, {}),
+        "resp_days": jload(n.resp_days, {}),
+        "details_fetched_at": n.details_fetched_at.isoformat(timespec="seconds") + "Z" if n.details_fetched_at else None,
+        "details_error": n.details_error,
+    }
 
 
 def tafe_info(c: Complaint, n: TafeNotification | None) -> dict | None:
     if c.source != TAFE:
         return None
     vals = jload(c.tafe_values, {})
-    return {
+    keys = set(locked(c)) | set(conflicts(c))
+    out = {
         "notification_no": c.notification_no, "notification_type": c.notification_type,
         "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
         "status": c.tafe_status, "synced_at": c.tafe_synced_at.isoformat(timespec="seconds") + "Z" if c.tafe_synced_at else None,
         "values": {k: v for k, v in vals.items() if not k.startswith("_")},
-        "labels": LABELS, "locked": sorted(locked(c)), "conflicts": conflicts(c),
+        "labels": {**LABELS, **{k: label_of(c, k) for k in keys}}, "locked": sorted(locked(c)), "conflicts": conflicts(c),
         "ai_warnings": vals.get("_ai_warnings") or [], "description_by_ai": bool(vals.get("_description_by_ai")),
         "ai_pending": bool(vals.get("_ai_pending")),
         "description_estimated": bool(vals.get("_desc_estimated")),
         "estimate": vals.get("_estimate"),
-        "notification": None if n is None else {
-            "plant_code": n.plant, "qty": n.qty, "uom": n.uom, "lot_no": n.lot_no, "priority_type": n.priority_type,
-            "rejection_type": n.rejection_type, "defects": jload(n.defect_texts, []), "detail": jload(n.detail, {}),
-            "resp_days": jload(n.resp_days, {}),
-            "details_fetched_at": n.details_fetched_at.isoformat(timespec="seconds") + "Z" if n.details_fetched_at else None,
-            "details_error": n.details_error,
-        },
+        "notification": None if n is None else _notification_json(n),
+        "grouped": is_grouped(c),
+        "expires_at": c.expires_at.isoformat(timespec="seconds") + "Z" if c.expires_at else None,
     }
+    if is_grouped(c):
+        issues = []
+        for i, p in enumerate(c.parts, 1):
+            if not p.tafe_values:
+                continue
+            pv = jload(p.tafe_values, {})
+            issues.append({
+                "part_id": p.id, "number": i, "occurrences": p.occurrences or 0,
+                "values": {k: v for k, v in pv.items() if not k.startswith("_")},
+                "ai_warnings": pv.get("_ai_warnings") or [], "description_by_ai": bool(pv.get("_description_by_ai")),
+                "ai_pending": bool(pv.get("_ai_pending")), "description_estimated": bool(pv.get("_desc_estimated")),
+                "estimate": pv.get("_estimate"),
+                "notifications": [_notification_json(x) for x in part_notifications(c, p)],
+            })
+        out["issues"] = issues
+        out["notification_count"] = sum(len(i["notifications"]) for i in issues)
+        out["ai_pending"] = any(i["ai_pending"] for i in issues)
+    return out
+
+
+def discard_complaint(db: Session, c: Complaint) -> list[tuple[str, str]]:
+    """Delete a complaint (by a person or automatically). A TAFE complaint's notifications are marked 'deleted on
+    purpose' so the sync does not make it again. Returns the stored files to remove AFTER the database commit."""
+    files = [(m.stored_filename, m.storage_backend) for m in c.media] + [(p.stored_filename, p.storage_backend) for p in c.photos]
+    if c.source == TAFE and c.tafe_notifications:
+        for n in c.tafe_notifications if c.group_key else [c.tafe_notification]:
+            if n is not None:
+                n.detail = jdump({**jload(n.detail, {}), "_dismissed": True})
+    db.delete(c)
+    return files

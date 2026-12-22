@@ -1,4 +1,5 @@
 """Convert ORM objects to API JSON. Never includes secrets or password hashes."""
+from datetime import date
 from .models import Complaint, ComplaintPhoto, DefectivePart, MediaAttachment
 from sqlalchemy.orm import object_session
 
@@ -68,14 +69,15 @@ def _tr_status(c: Complaint, p: DefectivePart, lang: str) -> dict:
 
 
 def _original_english(c: Complaint, p: DefectivePart, index: int) -> str | None:
-    """TAFE's own English, when the description shown was tidied by AI (first part of a TAFE complaint only)."""
-    if index != 1 or not c.tafe_values:
+    """TAFE's own English, when the description shown was tidied by AI (the TAFE part of a complaint made per
+    notification; every TAFE defect of a grouped complaint)."""
+    from .services.tafe_complaints import is_grouped, part_vals
+    if is_grouped(c):
+        if not p.tafe_values:
+            return None
+    elif index != 1 or not c.tafe_values:
         return None
-    import json
-    try:
-        original = (json.loads(c.tafe_values) or {}).get("part.description")
-    except ValueError:
-        return None
+    original = part_vals(c, p).get("part.description")
     return original if original and original.strip() != (p.description or "").strip() else None
 
 
@@ -89,8 +91,23 @@ def part_detail(c: Complaint, p: DefectivePart, index: int) -> dict:
         # pending | generated | approved | failed | needs_review, with reasons (see services/auto_translate)
         "hindi_status": _tr_status(c, p, "hi"), "tamil_status": _tr_status(c, p, "ta"),
         "original_english": _original_english(c, p, index),
+        "occurrences": p.occurrences,
         "updated_at": iso(p.updated_at),
     }
+
+
+def _archive_after(c: Complaint) -> str | None:
+    from .services.tafe_groups import archive_after
+    d = archive_after(c)
+    return d.isoformat() if d else None
+
+
+def _first_notification(c: Complaint) -> str | None:
+    """A grouped complaint has no single notification number: show its earliest one (the list shows the rest)."""
+    if not c.group_key:
+        return None
+    rows = c.tafe_notifications
+    return min(rows, key=lambda n: (n.notification_date or date.max, n.id)).notification_no if rows else None
 
 
 def _media_counts(items) -> dict:
@@ -112,10 +129,15 @@ def complaint_summary(c: Complaint) -> dict:
         "status": c.status_code, "status_label": c.status.label if c.status else c.status_code,
         "translation_state": overall_state(c, "ta"), "hindi_translation_state": overall_state(c, "hi"),
         "publishable": not publish_blockers(c),
-        "source": c.source, "notification_no": c.notification_no, "notification_type": c.notification_type,
+        "source": c.source, "notification_no": c.notification_no or _first_notification(c),
+        "notification_nos": [n.notification_no for n in c.tafe_notifications] if c.group_key else
+                            ([c.notification_no] if c.notification_no else []),
+        "notification_type": c.notification_type,
         "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
         "part_name": c.part_name, "needs_photos": not any(m.media_type == "image" for m in c.media),
         "tafe_conflicts": len(tafe_conflicts(c)),
+        "grouped": bool(c.group_key), "expires_at": iso(c.expires_at),
+        "archive_after": _archive_after(c),
         "published_at": iso(c.published_at), "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
     }
 
@@ -123,7 +145,7 @@ def complaint_summary(c: Complaint) -> dict:
 def complaint_detail(c: Complaint) -> dict:
     return {
         "id": c.id, "complaint_code": c.complaint_code, "complaint_type": c.complaint_type, "plant": c.plant,
-        "material": c.material, "customer_requirements": c.customer_requirements,
+        "material": c.material,
         "inspection_date": c.inspection_date.isoformat() if c.inspection_date else None,
         "quantity_supplied": c.quantity_supplied, "legacy": legacy_json(c),
         "parts": [part_detail(c, p, i) for i, p in enumerate(c.parts, 1)],
@@ -134,7 +156,7 @@ def complaint_detail(c: Complaint) -> dict:
         "translation_state": overall_state(c, "ta"), "hindi_translation_state": overall_state(c, "hi"),
         "publish_blockers": publish_blockers(c),
         "source": c.source, "part_name": c.part_name, "batch_number": c.batch_number,
-        "tafe": tafe_info(c, c.tafe_notification),
+        "tafe": tafe_info(c, c.tafe_notification), "archive_after": _archive_after(c),
         "repeat": complaint_repeat(object_session(c), c) if object_session(c) else None,
     }
 
@@ -144,25 +166,28 @@ def event_json(e) -> dict:
             "note": e.note, "admin": e.admin.username if e.admin else None, "created_at": iso(e.created_at)}
 
 
-def display_json(c: Complaint) -> dict:
-    """The TV / public dashboard feed item. Translations appear only while approved and still matching."""
+def display_json(c: Complaint, repeats=None) -> dict:
+    """The TV / public dashboard feed item. Translations appear only while approved and still matching.
+    repeats: a RepeatIndex read once for the whole feed (services/repeat.py), so no queries per part."""
     parts = []
     for i, p in enumerate(c.parts, 1):
         ta, hi = approved_translation(c, p, "ta"), approved_translation(c, p, "hi")
         parts.append({
             "id": p.id, "number": i, "part_number": p.part_number, "defect_category": p.defect_category,
             "description": p.description, "quantity_rejected": p.quantity_rejected,
+            "occurrences": p.occurrences if (p.occurrences or 0) > 1 else None,   # "reported N times" on the TV
             "tamil_text": text_of(ta) if ta else "", "hindi_text": text_of(hi) if hi else "",
             "media": [media_json(m) for m in c.media_for(p.id)],
         })
     return {
         "id": c.id, "complaint_code": c.complaint_code, "complaint_type": c.complaint_type, "plant": c.plant,
-        "material": c.material, "customer_requirements": c.customer_requirements,
+        "material": c.material,
         "inspection_date": c.inspection_date.isoformat() if c.inspection_date else None,
         "legacy": legacy_json(c), "parts": parts,
         "general_media": [media_json(m) for m in c.media_for(None)],
         "published_at": iso(c.published_at), "updated_at": iso(c.updated_at),
-        "source": c.source, "notification_no": c.notification_no,
+        "source": c.source, "notification_no": c.notification_no or _first_notification(c),
+        "notification_count": len(c.tafe_notifications) if c.group_key else (1 if c.notification_no else 0),
         "notification_type_label": notification_type_label(c.notification_type), "tips_level": c.tips_level,
-        "repeat": complaint_repeat(object_session(c), c) if object_session(c) else None,
+        "repeat": complaint_repeat(object_session(c), c, repeats) if object_session(c) else None,
     }

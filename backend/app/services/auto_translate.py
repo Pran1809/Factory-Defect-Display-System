@@ -23,7 +23,8 @@ from ..db import utcnow
 from ..models import Complaint, DefectivePart, HindiTranslation, TamilTranslation
 from .lifecycle import current_for, hash_matches, part_label, record_event, source_hash, text_of
 from .translation_settings import auto_approve, auto_generate
-from .translator import HINDI_CHARS, TAMIL_CHARS, TranslationError, ai_status, is_length_warning, translate_part
+from .translator import (HINDI_CHARS, TAMIL_CHARS, TranslationError, ai_status, is_length_warning, looks_like,
+                         translate_part, unglue)
 
 log = logging.getLogger("auto_translate")
 NAMES = {"hi": "Hindi", "ta": "Tamil"}
@@ -37,6 +38,15 @@ DIGITS = str.maketrans("०१२३४५६७८९௦௧௨௩௪௫௬௭�
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 # Codes that must stay exactly as written: upper-case letters mixed with digits (2916A01401, B04, M12, ISO9001)
 CODE = re.compile(r"(?<![A-Za-z0-9])(?=[A-Z0-9./-]*\d)(?=[A-Z0-9./-]*[A-Z])[A-Z0-9][A-Z0-9./-]*[A-Z0-9](?![A-Za-z0-9])")
+# Words TAFE wrote without spaces ("21NOSRECDINBAREMETALCOND") are not a code: a real code never has a run of 6
+# or more letters (2916A01401, ISO9001, TAB008703 and 27000031994ESBR have at most 4).
+WORD_RUN = re.compile(r"[A-Z]{6,}")
+
+
+def codes_in(english: str) -> list[str]:
+    return [k for k in dict.fromkeys(CODE.findall(english)) if not WORD_RUN.search(k)]
+
+
 UNIT = re.compile(r"\d\s*(mm|cm|µm|um|micron|kgf|kg|Nm|N·m|N|bar|psi|MPa|°C|deg|%|PCS|PC|Nos|nos|rpm|HRC|Ra|mm²)"
                   r"(?![A-Za-z])")
 PLUS_MINUS = ("±", "+/-", "+/–")
@@ -48,7 +58,7 @@ def missing_numbers(english: str, translated: str) -> list[str]:
 
 
 def english_of(c: Complaint, part: DefectivePart) -> str:
-    return f"{part.description or ''}\n{c.customer_requirements or ''}"
+    return unglue(part.description or "")
 
 
 def validate(c: Complaint, part: DefectivePart, lang: str, text: str) -> list[str]:
@@ -57,11 +67,18 @@ def validate(c: Complaint, part: DefectivePart, lang: str, text: str) -> list[st
     name = NAMES[lang]
     text = text or ""
     problems = []
-    if len(SCRIPT[lang].findall(text)) < 15:
+    if not looks_like(text, SCRIPT[lang]):
         problems.append(f"the text does not look like {name}")
     english = english_of(c, part)
-    problems += [f"the number {n} is missing" for n in missing_numbers(english, text)]
-    problems += [f"the code {k} is missing" for k in dict.fromkeys(CODE.findall(english)) if k not in text]
+    codes = codes_in(english)
+    lost = [k for k in codes if k not in text]
+    # a number that is only part of a missing code (01 in B01) is the same problem: say it once
+    rest = english
+    for k in lost:
+        rest = re.sub(rf"(?<![A-Za-z0-9]){re.escape(k)}(?![A-Za-z0-9])", " ", rest)
+    numbers = missing_numbers(rest, text)
+    problems += [f"the number {n} is missing" for n in numbers]
+    problems += [f"the code {k} is missing" for k in lost]
     problems += [f"the unit {u} is missing" for u in dict.fromkeys(UNIT.findall(english)) if u not in text]
     if any(p in english for p in PLUS_MINUS) and not any(p in text for p in PLUS_MINUS):
         problems.append("the tolerance sign (+/- or ±) is missing")

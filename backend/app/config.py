@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -65,6 +65,17 @@ class Settings(BaseSettings):
     #   require : encrypted, certificate NOT checked (not recommended)      disable: no SSL (local only)
     database_ssl: str = "auto"
     database_ssl_root_cert: str | None = None
+    # Vercel only (the PC always keeps its normal pool). With Fluid compute one function instance answers many
+    # requests, so it keeps a FEW connections open between them instead of a new encrypted connection per request.
+    # Per instance at most DB_POOL_SIZE + DB_MAX_OVERFLOW connections; a connection idle longer than
+    # DB_PING_AFTER_SECONDS is checked before use, one older than DB_POOL_RECYCLE_SECONDS is replaced.
+    # DB_REUSE_CONNECTIONS=false returns to one connection per request.
+    db_reuse_connections: bool = True
+    db_pool_size: int = Field(1, ge=1, le=5)
+    db_max_overflow: int = Field(2, ge=0, le=5)
+    db_pool_timeout_seconds: int = Field(10, ge=1, le=60)
+    db_pool_recycle_seconds: int = Field(240, ge=30, le=3600)
+    db_ping_after_seconds: int = Field(30, ge=0, le=3600)
 
     # Security
     secret_key: str | None = None  # signs session tokens; auto-generated into data/ if empty (REQUIRED on Vercel)
@@ -107,6 +118,13 @@ class Settings(BaseSettings):
 
     # Smart TV: while a worker plays a video, its complaint stays on screen until it stops, but never longer than this.
     tv_video_max_hold_seconds: int = 180
+    # How often the TV asks for new complaints (seconds). On the PC a live connection also announces changes at once;
+    # on Vercel (no live connection) this is the only way, so a new complaint appears within this time.
+    tv_poll_seconds: int = Field(60, ge=15, le=600)
+    # The TV page reloads itself after this many hours, to recover from browsers that slow down or close after
+    # running for a long time (e.g. Silk on Fire TV). Only between two complaints, never while a video plays and
+    # only when the server answers. 0 = never.
+    tv_reload_hours: float = Field(6, ge=0, le=72)
 
     # ---------------------------------------------------------------- Rejection Hub: TAFE Channel sync
     # Read-only reader of the TAFE Channel supplier portal. The user name and password are read ONLY here
@@ -124,7 +142,20 @@ class Settings(BaseSettings):
     tafe_timeout_seconds: float = 75
     tafe_tries: int = 2
     tafe_details_refresh_days: int = 7      # open notifications get their details read again after this many days
-    tafe_sync_times: str = "07:00,13:00"    # India time; used by the PC scheduler (Vercel uses vercel.json crons)
+    tafe_sync_times: str = "17:00"          # India time of the Auto Sync (Vercel: vercel.json crons call it then)
+    tafe_sync_weekday: str = "sun"          # Auto Sync runs once a week on this day (mon..sun); "" = every day
+    tafe_weekly_days: int = Field(8, ge=1, le=31)   # a weekly Auto Sync reads this many days, ending on its own day
+                                            # (8 = Sunday to Sunday, so nothing posted after last week's run is missed)
+    tafe_issues_per_complaint: int = Field(3, ge=1, le=10)  # defects (issues) per grouped TAFE complaint; more -> a
+                                            # second complaint for the same part number
+    tafe_expiry_days: int = Field(21, ge=0, le=365)  # a published TAFE complaint leaves the TV after this many days
+                                            # (it is archived, not deleted); 0 = never
+    tafe_draft_days: int = Field(7, ge=0, le=365)  # a TAFE complaint never published (draft, or taken off the TV
+                                            # and not published again) is ARCHIVED (never deleted; restorable, media
+                                            # kept) this many days after its last change (new TAFE report or a
+                                            # person's edit); checked at every sync. 0 = never
+    tafe_group_with_ai: bool = True         # AI decides which TAFE reports of one part number are the same issue
+                                            # (without AI: similar wording only)
     tafe_scheduler: bool = False            # PC only: run the sync at TAFE_SYNC_TIMES while the server runs.
                                             # Off unless TAFE_SCHEDULER=true is set explicitly (opt-in, 16/12/2026).
     tafe_debug_dir: str = ""                # PC only, off by default: a folder (e.g. data/tafe_debug) where odd TAFE

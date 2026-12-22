@@ -12,6 +12,7 @@ const STATUS = {
 const RETRYABLE = ['partial', 'failed', 'incomplete', 'interrupted']
 const POLL_MS = 2000
 const CALL_TIMEOUT = 6 * 60 * 1000   // one call can work up to ~5 minutes on Vercel
+const fmtWhen = (iso) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const fmtDay = (iso) => (iso ? new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
 
 export default function SyncPage() {
@@ -147,11 +148,18 @@ export default function SyncPage() {
           <section className="panel">
             <h2>Schedule</h2>
             <dl className="kv">
-              <div><dt>Runs</dt><dd>Every day at {status.times.join(' and ')} (India time)</dd></div>
+              <div><dt>Runs</dt><dd>{status.schedule_scope === 'weekly'
+                ? <>Once a week: every <strong>{status.weekday}</strong> at {status.times.join(' and ')} (India time){status.next_run ? ` · next ${fmtWhen(status.next_run)}` : ''}</>
+                : `Every day at ${status.times.join(' and ')} (India time)`}</dd></div>
               <div><dt>Started by</dt><dd>{status.where === 'vercel' ? (status.cron_secret_set ? 'Vercel Cron' : 'Vercel Cron — CRON_SECRET is missing, so scheduled runs are refused') : (status.scheduler_on ? 'this server, while it is running' : 'nothing (TAFE_SCHEDULER is off)')}</dd></div>
-              <div><dt>Reads</dt><dd>Only <strong>yesterday</strong>'s notifications (India time){status.schedule_day ? `: a run today reads ${fmtDay(status.schedule_day)}` : ''}</dd></div>
+              <div><dt>Reads</dt><dd>{status.schedule_scope === 'weekly'
+                ? <>The last <strong>{status.weekly_days} days</strong>, up to the day it runs (last week's {status.weekday} is read again, so nothing is missed; a notification is never counted twice)</>
+                : <>Only <strong>yesterday</strong>'s notifications (India time){status.schedule_day ? `: a run today reads ${fmtDay(status.schedule_day)}` : ''}</>}</dd></div>
               <div><dt>Plants</dt><dd>{status.plants.join(', ')} (company {status.company})</dd></div>
-              <div><dt>New complaints</dt><dd>for every notification read, whatever its date (always as drafts)</dd></div>
+              <div><dt>Complaints</dt><dd>One complaint per <strong>part number</strong> with up to {status.issues_per_complaint} defects (more: a second complaint). Reports of the same issue are counted together: times reported and total quantity. {status.group_with_ai && status.auto_ai && status.ai?.available ? 'AI decides which reports are the same issue.' : 'Same issue = similar wording.'} Always drafts.</dd></div>
+              <div><dt>Next week</dt><dd>New reports join the part's complaint while it is active. A repeat keeps it on the TV; a <strong>new issue</strong> takes it off the TV until it is published again.</dd></div>
+              <div><dt>Not published</dt><dd>{status.draft_days ? <>A TAFE complaint nobody publishes within <strong>{status.draft_days} days</strong> of its last change (draft, or taken off the TV) is <strong>archived</strong> at the next sync (never deleted: photos, videos and history stay; restore it below). Hand-typed drafts stay.</> : 'TAFE drafts stay until someone deals with them.'}</dd></div>
+              <div><dt>On the TV</dt><dd>{status.expiry_days ? <>TAFE complaints leave the TV <strong>{status.expiry_days} days</strong> after publishing (archived, can be restored). Complaints typed in by hand stay.</> : 'TAFE complaints stay until someone archives them.'}</dd></div>
               <div><dt>AI after sync</dt><dd>{status.auto_ai ? (status.ai.available ? 'tidies the text, picks a category, drafts Hindi and Tamil' : `off: ${status.ai.message}`) : 'off (TAFE_AUTO_AI=false)'}</dd></div>
             </dl>
           </section>
@@ -242,8 +250,81 @@ export default function SyncPage() {
           </div>
         )}
       </section>
+      <TafeComplaints refreshKey={runs.length + (live ? 1 : 0)} />
+
       <p className="muted small">New complaints appear as drafts in <Link to="/admin">Complaints</Link> (filter "From TAFE Channel"). Add photos, check the text and publish.</p>
     </AdminShell>
+  )
+}
+
+const STATE_TABS = [
+  ['pending', 'Pending', 'amber', 'Drafts and complaints taken off the TV: waiting for a person to check and publish them.'],
+  ['published', 'Published', 'pass', 'On the TV now.'],
+  ['expired', 'Expired', 'neutral', 'Their time on the TV is over; archived (nothing deleted).'],
+  ['archived', 'Archived', 'muted', 'Not published in time, or archived by a person. Nothing is deleted: restore one to work on it again.'],
+]
+
+/** TAFE complaints by state, with Restore for archived and expired ones. Restore = back to "not published" (never
+ *  straight onto the TV); its photos, videos, history and TAFE links were kept while it was archived. */
+function TafeComplaints({ refreshKey }) {
+  const toast = useToast()
+  const [tab, setTab] = useState('pending')
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const [working, setWorking] = useState(0)
+  const load = useCallback(async () => {
+    try { setData(await api(`/api/admin/sync/complaints?state=${tab}`)); setError('') } catch (e) { setError(e.message) }
+  }, [tab])
+  useEffect(() => { load() }, [load, refreshKey])
+  const restore = async (c) => {
+    setWorking(c.id)
+    try {
+      await api(`/api/admin/complaints/${c.id}/restore`, { method: 'POST' })
+      toast(`${c.complaint_code} restored: it is not on the TV; check it and publish it when ready.`)
+      load()
+    } catch (e) { toast(e.message, 'error') } finally { setWorking(0) }
+  }
+  const counts = data?.counts || {}
+  const [, , , help] = STATE_TABS.find(([k]) => k === tab)
+  return (
+    <section className="panel" aria-label="Complaints from TAFE Channel">
+      <div className="panel-title-row"><h2>Complaints from TAFE Channel</h2><button className="btn btn-sm" onClick={load}>Refresh</button></div>
+      <div className="seg" role="tablist" aria-label="Complaint state">
+        {STATE_TABS.map(([k, label, tone]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={`btn btn-sm${tab === k ? ' btn-primary' : ''}`} onClick={() => setTab(k)}>
+            {label} <span className={`pill pill-${tone}`}>{counts[k] ?? '–'}</span>
+          </button>
+        ))}
+      </div>
+      <p className="muted small">{help}</p>
+      {error && <div className="callout callout-reject">{error}</div>}
+      {data && data.items.length === 0 && <p className="muted">None.</p>}
+      {data && data.items.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Complaint</th><th>Part number</th><th>Reports</th><th>Media</th><th>{tab === 'published' ? 'Leaves the TV' : tab === 'pending' ? 'Archived if not published' : 'Archived'}</th><th><span className="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+              {data.items.map((c) => (
+                <tr key={c.id}>
+                  <td data-label="Complaint"><Link to={`/admin/complaints/${c.id}`}>{c.complaint_code}</Link>{c.part_name && <div className="muted small">{c.part_name}</div>}</td>
+                  <td data-label="Part number">{c.part_numbers.join(', ') || '–'}</td>
+                  <td data-label="Reports">{c.notifications}{c.issues > 1 ? ` · ${c.issues} issues` : ''}</td>
+                  <td data-label="Media">{c.media}</td>
+                  <td className="small" data-label="When">
+                    {tab === 'published' && (c.expires_at ? fmtDateTime(c.expires_at) : 'never')}
+                    {tab === 'pending' && (c.archive_after ? fmtDay(c.archive_after) : 'never')}
+                    {(tab === 'expired' || tab === 'archived') && <>{fmtDateTime(c.archived_at)}{c.archive_reason && <div className="muted">{c.archive_reason}</div>}</>}
+                  </td>
+                  <td className="row-actions">
+                    {c.can_restore && <button className="btn btn-sm" disabled={working === c.id} onClick={() => restore(c)}>{working === c.id ? 'Restoring…' : 'Restore'}</button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -267,7 +348,20 @@ function runSummary(r) {
   parts.push(`${s.complaints_created || 0} created`, `${s.complaints_updated || 0} updated`, `${s.complaints_unchanged || 0} unchanged`)
   if (s.complaints_skipped) parts.push(`${s.complaints_skipped} skipped`)
   if (s.complaints_failed) parts.push(`${s.complaints_failed} failed to save`)
+  if (s.complaints_new || s.issues_added || s.repeats_merged) parts.push(groupingText(s))
   return parts.join(' · ')
+}
+
+/** What the grouping did: new complaints, new defects, repeats counted into a defect (weekly sync, 18/12/2026). */
+function groupingText(s) {
+  const n = (v, one, many) => `${v || 0} ${(v || 0) === 1 ? one : many}`
+  const out = [n(s.complaints_new, 'new complaint', 'new complaints'), n(s.issues_added, 'new defect', 'new defects'),
+    n(s.repeats_merged, 'repeat counted', 'repeats counted')]
+  if (s.taken_off_tv) out.push(`${s.taken_off_tv} taken off the TV for a new issue`)
+  if (s.complaints_expired) out.push(`${s.complaints_expired} expired (archived)`)
+  if (s.drafts_deleted) out.push(`${s.drafts_deleted} never published, deleted`)   // runs made by older versions
+  if (s.drafts_archived) out.push(`${s.drafts_archived} never published, archived (restorable)`)
+  return out.join(', ')
 }
 
 /** The whole run's figures (runs from 16/12/2026): every notification has exactly one outcome, so they add up. */
@@ -308,6 +402,9 @@ function RunTotals({ s }) {
         {reasons && <><br /><strong>Skipped:</strong> {reasons}.</>}
         {s.complaints_failed ? <><br /><strong>Failed to save:</strong> {s.complaints_failed} (the reason is in the log below).</> : null}
       </p>
+      {(s.complaints_new || s.issues_added || s.repeats_merged || s.complaints_expired || s.drafts_deleted || s.drafts_archived) ? (
+        <p className="small"><strong>Grouped by part number:</strong> {groupingText(s)}.</p>
+      ) : null}
       {!(listedOk && outcomeOk) && <div className="callout callout-reject">These figures do not add up. Please report this run; the log below has the details.</div>}
       <p className="small">{s.ai_done || 0} tidied by AI, {s.translated || 0} translated, {s.requests || 0} requests to TAFE.</p>
     </div>
@@ -392,6 +489,18 @@ function PreviewCard({ preview: p, onClose }) {
 
 function RunCard({ run, live }) {
   const s = run.stats || {}
+  const toast = useToast()
+  const [restoring, setRestoring] = useState(false)
+  const [restored, setRestored] = useState(null)
+  const deleted = (s.skipped_reasons?.deleted || 0) + (s.drafts_deleted || 0)
+  const restore = async () => {
+    setRestoring(true)
+    try {
+      const r = await api(`/api/admin/sync/runs/${run.id}/restore-deleted`, { method: 'POST' })
+      setRestored(r)
+      toast(r.restored ? `${r.restored} notification(s) may become complaints again. Run Sync now for ${fmtDay(r.date_from)} – ${fmtDay(r.date_to)}.` : 'Nothing to bring back.')
+    } catch (e) { toast(e.message, 'error') } finally { setRestoring(false) }
+  }
   const pct = run.units_total ? Math.round((100 * run.units_done) / run.units_total) : 0
   const took = seconds(run.started_at, run.finished_at || run.heartbeat_at)
   const searches = (run.steps || []).filter((x) => x.kind === 'tips' || x.kind === 'resp')
@@ -433,6 +542,14 @@ function RunCard({ run, live }) {
         </p>
         <ComplaintOutcome step={complaintStep(run)} />
       </>}
+      {!live && deleted > 0 && ['done', 'incomplete', 'failed'].includes(run.status) && (
+        <div className="callout callout-amber">
+          {restored
+            ? <><strong>{restored.restored} notification(s) allowed again.</strong> Use <strong>Sync now</strong> with the dates {fmtDay(restored.date_from)} – {fmtDay(restored.date_to)} to make their complaints (grouped by part number, as drafts).</>
+            : <><strong>{s.drafts_deleted ? `${s.drafts_deleted} complaint(s) were deleted because nobody published them in time` : ''}{s.drafts_deleted && s.skipped_reasons?.deleted ? '; ' : ''}{s.skipped_reasons?.deleted ? `${s.skipped_reasons.deleted} notification(s) were skipped because their complaint had been deleted on purpose` : ''}.</strong> A deleted TAFE complaint is not made again by itself. If that was not meant, let the sync bring them back.
+                <div className="callout-actions"><button className="btn btn-sm" disabled={restoring} onClick={restore}>{restoring ? 'Working…' : 'Let the sync bring them back'}</button></div></>}
+        </div>
+      )}
       {run.problems?.length > 0 && <ul className="checklist">{run.problems.map((p, i) => <li key={i}><strong>{p.unit}:</strong> {p.message}</li>)}</ul>}
       <pre className="log">{(run.log || []).join('\n')}</pre>
     </section>

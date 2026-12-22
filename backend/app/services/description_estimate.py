@@ -18,7 +18,8 @@ from .ai_assist import NUMBER, parse_json_reply, two_lines
 from .lifecycle import record_event
 from .reference import CATEGORIES, notification_type_label
 from .process_docs import documents_for
-from .tafe_complaints import DESC_VERSION, PENDING_DESC, defect_text, jdump, jload, locked
+from .tafe_complaints import (DESC_VERSION, PENDING_DESC, defect_text, jdump, jload, locked, part_notifications,
+                              part_vals, pkey, save_part_vals, tafe_parts)
 from .translator import TranslationError, ai_status, create_message, reply_text
 
 log = logging.getLogger("estimate")
@@ -51,18 +52,26 @@ Answer with JSON only: {{"description": "...", "impact": "...", "category": "...
 "confidence": "low|medium|high", "reason": "one short line: what in the history this is based on"}}"""
 
 
+def _part_needs_upgrade(c: Complaint, part) -> bool:
+    vals = part_vals(c, part)
+    return (bool(vals.get("_desc_estimated")) and vals.get("_desc_v", 1) < DESC_VERSION
+            and not vals.get("part.description") and pkey(c, part, "part.description") not in locked(c))
+
+
+def _part_needs_estimate(c: Complaint, part) -> bool:
+    vals = part_vals(c, part)
+    if vals.get("_estimate_tried") or pkey(c, part, "part.description") in locked(c):
+        return False
+    return (part.description or "").startswith("[Waiting")
+
+
 def needs_upgrade(c: Complaint) -> bool:
     """An estimate written by the older, one-sentence prompt (TAFE text still missing, nobody edited it)."""
-    vals = jload(c.tafe_values, {})
-    return (bool(c.parts) and bool(vals.get("_desc_estimated")) and vals.get("_desc_v", 1) < DESC_VERSION
-            and not vals.get("part.description") and "part.description" not in locked(c))
+    return any(_part_needs_upgrade(c, p) for p in tafe_parts(c))
 
 
 def needs_estimate(c: Complaint) -> bool:
-    vals = jload(c.tafe_values, {})
-    if not c.parts or vals.get("_estimate_tried") or "part.description" in locked(c):
-        return False
-    return (c.parts[0].description or "").startswith("[Waiting")
+    return any(_part_needs_estimate(c, p) for p in tafe_parts(c))
 
 
 def history_for(db: Session, part_number: str | None, own_no: str | None, limit: int = 15) -> list[dict]:
@@ -98,10 +107,11 @@ def similar_by_name(db: Session, part_name: str | None, part_number: str | None,
     return rows
 
 
-def build_prompt(db: Session, c: Complaint) -> tuple[str, dict]:
-    part = c.parts[0]
-    n = c.tafe_notification
-    hist = history_for(db, part.part_number, c.notification_no)
+def build_prompt(db: Session, c: Complaint, part=None) -> tuple[str, dict]:
+    part = part if part is not None else c.parts[0]
+    mine = part_notifications(c, part)
+    n = mine[0] if mine else None
+    hist = history_for(db, part.part_number, n.notification_no if n else c.notification_no)
     similar = [] if len(hist) >= 3 else similar_by_name(db, c.part_name, part.part_number)
     docs, generic = documents_for(db, part.part_number)
     steps = []
@@ -130,15 +140,24 @@ def build_prompt(db: Session, c: Complaint) -> tuple[str, dict]:
     return "\n".join(L), evidence
 
 
-def estimate_for_complaint(db: Session, c: Complaint) -> list[str]:
-    """Write the probable description (and its Hindi / Tamil). Returns warnings; never raises for AI problems."""
-    vals = jload(c.tafe_values, {})
+def estimate_for_complaint(db: Session, c: Complaint, upgrade: bool = False) -> list[str]:
+    """Write the probable description of every TAFE defect that has no TAFE text (and its Hindi / Tamil).
+    upgrade: rewrite estimates made by the older prompt instead. Returns warnings; never raises for AI problems."""
+    check = _part_needs_upgrade if upgrade else _part_needs_estimate
+    warnings = []
+    for part in [p for p in tafe_parts(c) if check(c, p)] or ([] if c.group_key else c.parts[:1]):
+        warnings += estimate_for_part(db, c, part)
+    return warnings
+
+
+def estimate_for_part(db: Session, c: Complaint, part) -> list[str]:
+    """Write the probable description of ONE defect (and its Hindi / Tamil)."""
+    vals = part_vals(c, part)
     vals["_estimate_tried"] = True
-    c.tafe_values = jdump(vals)
+    save_part_vals(c, part, vals)
     if not ai_status()["available"]:
         return ["no probable description: AI is not available"]
-    part = c.parts[0]
-    prompt, evidence = build_prompt(db, c)
+    prompt, evidence = build_prompt(db, c, part)
     try:
         data = parse_json_reply(reply_text(create_message(SYSTEM, prompt, max_tokens=600)))
     except TranslationError as e:
@@ -157,12 +176,12 @@ def estimate_for_complaint(db: Session, c: Complaint) -> list[str]:
     if extra and not set(NUMBER.findall(extra)) <= allowed:
         extra = ""
     part.description = two_lines(f"{PREFIX} {text}", extra)
-    if data.get("category") in CATEGORIES and "part.defect_category" not in locked(c):
+    if data.get("category") in CATEGORIES and pkey(c, part, "part.defect_category") not in locked(c):
         part.defect_category = data["category"]
     part.updated_at = utcnow()
     vals.update({"_desc_estimated": True, "_ai_pending": False, "_desc_v": DESC_VERSION,
                  "_estimate": {"confidence": data.get("confidence"), "reason": data.get("reason"), **evidence}})
-    c.tafe_values = jdump(vals)
+    save_part_vals(c, part, vals)
     record_event(db, c, "description_estimated", None,
                  note=f"TAFE text not available: probable description written by AI ({data.get('confidence') or '?'} confidence)")
     db.flush()

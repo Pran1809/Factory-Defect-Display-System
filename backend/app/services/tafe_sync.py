@@ -244,7 +244,7 @@ def scheduled_tick(db: Session, now: datetime | None = None, budget: float | Non
     s = get_settings()
     now = now or now_ist()
     now = now.replace(tzinfo=IST) if now.tzinfo is None else now.astimezone(IST)
-    slot = current_slot(now, s.tafe_sync_times)
+    slot = current_slot(now, s.tafe_sync_times, s.tafe_sync_weekday)
     if slot is None:
         return None
     key = f"schedule-{slot.strftime('%Y%m%d-%H%M')}"
@@ -252,10 +252,13 @@ def scheduled_tick(db: Session, now: datetime | None = None, budget: float | Non
     if run is None:
         if busy_run(db):
             return None
-        day = yesterday_ist(now)   # Auto Sync reads ONLY yesterday (India time)
+        frm, to = scheduled_range(now)
         try:
-            run = create_run(db, key, "schedule", day, day, s.tafe_plant_list)
-            _log(run, f"Auto Sync: yesterday only, {day.strftime('%d/%m/%Y')} (India time)")
+            run = create_run(db, key, "schedule", frm, to, s.tafe_plant_list)
+            if weekday_number(s.tafe_sync_weekday) is None:
+                _log(run, f"Auto Sync: yesterday only, {to.strftime('%d/%m/%Y')} (India time)")
+            else:
+                _log(run, f"Weekly Auto Sync: {frm.strftime('%d/%m/%Y')} to {to.strftime('%d/%m/%Y')} (India time)")
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -286,8 +289,56 @@ def reopen_failed(run: SyncRun) -> None:
     run.tries += 1
 
 
-def current_slot(now: datetime, times: str) -> datetime | None:
-    """The latest slot time today that is not in the future and not older than SLOT_HOURS."""
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def weekday_number(day: str | None) -> int | None:
+    """0 (Monday) .. 6 (Sunday) for TAFE_SYNC_WEEKDAY; None: every day."""
+    d = (day or "").strip().lower()[:3]
+    return WEEKDAYS.index(d) if d in WEEKDAYS else None
+
+
+def scheduled_range(now: datetime) -> tuple[date, date]:
+    """The dates an Auto Sync started at `now` (India time) reads. Weekly: the last TAFE_WEEKLY_DAYS days up to and
+    including today (8: from last week's sync day, so nothing posted after last week's run is missed; notifications
+    read twice are recognised and never counted twice). Daily (no weekday set): yesterday only."""
+    s = get_settings()
+    if weekday_number(s.tafe_sync_weekday) is None:
+        day = yesterday_ist(now)
+        return day, day
+    today = now.astimezone(IST).date()
+    return today - timedelta(days=s.tafe_weekly_days - 1), today
+
+
+def next_scheduled(now: datetime | None = None) -> datetime | None:
+    """When the next Auto Sync slot starts (India time)."""
+    s = get_settings()
+    now = (now or now_ist()).astimezone(IST)
+    times = []
+    for t in [x.strip() for x in s.tafe_sync_times.split(",") if x.strip()]:
+        try:
+            hh, mm = (int(v) for v in t.split(":"))
+            times.append((hh, mm))
+        except ValueError:
+            continue
+    want = weekday_number(s.tafe_sync_weekday)
+    for add in range(0, 8):
+        day = now + timedelta(days=add)
+        if want is not None and day.weekday() != want:
+            continue
+        for hh, mm in sorted(times):
+            at = day.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if at > now:
+                return at
+    return None
+
+
+def current_slot(now: datetime, times: str, weekday: str | None = None) -> datetime | None:
+    """The latest slot time today that is not in the future and not older than SLOT_HOURS (only on the weekday,
+    when one is set)."""
+    want = weekday_number(weekday)
+    if want is not None and now.weekday() != want:
+        return None
     best = None
     for t in [x.strip() for x in times.split(",") if x.strip()]:
         try:
@@ -410,9 +461,19 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
                             break
                         note(f"{label}: {e} Trying this search once more.")
             elif u["kind"] == "complaints":
-                res = _unit_complaints(db, run, stats, note)
+                res = _unit_complaints(db, run, stats, note, deadline)
                 prog["outcomes"] = merge_outcomes(prog.get("outcomes", {}), res.pop("outcomes"))
+                complete = res.pop("complete", True)
+                prog["auto_deleted_nos"] = sorted(set(prog.get("auto_deleted_nos", [])) | set(res.pop("auto_deleted_nos", [])))
                 results[str(i)] = res
+                # grouping figures of the whole run, from its final outcomes (consistent after a retry)
+                from .tafe_groups import grouping_totals
+                for k in ("_made_complaints", "_made_parts"):
+                    prog[k] = sorted(set(prog.get(k, [])) | set(stats.pop(k, [])))
+                stats.update(grouping_totals(db, prog["outcomes"], prog["_made_complaints"], prog["_made_parts"]))
+                if not complete:
+                    save()
+                    raise OutOfTime()
                 t = run_totals(prog)
                 note(f"run totals: {t['complaints_considered']} notification(s) considered: "
                      f"{t['complaints_created']} created, {t['complaints_updated']} updated, "
@@ -741,10 +802,21 @@ def run_totals(prog: dict) -> dict:
             "complaints_failed": counts.get("failed", 0), "skipped_other": sum(reasons.values())}
 
 
-def _unit_complaints(db, run, stats, note) -> dict:
+def _unit_complaints(db, run, stats, note, deadline=None) -> dict:
     """Turn this run's notifications into draft complaints. EVERY notification in the run's scope gets exactly one
-    outcome - created / updated / unchanged (it already has an up-to-date complaint) / skipped with a reason -
-    so the counts always add up to the number considered."""
+    outcome - created (newly counted in a complaint) / updated / unchanged (already counted, nothing new from TAFE)
+    / skipped with a reason / failed - so the counts always add up to the number considered.
+
+    New notifications are grouped per part number (see services/tafe_groups): one multi-defect complaint per part,
+    repeats of an issue cumulated, at most TAFE_ISSUES_PER_COMPLAINT defects per complaint. Notifications that
+    already have a complaint made one per notification (before the weekly grouping) are updated as before.
+    The result has "complete": False when the time ran out; the step then continues in the next call (notifications
+    already placed are recognised and not counted twice)."""
+    from . import tafe_groups
+    expired = tafe_groups.archive_expired(db, note)
+    if expired:
+        stats["complaints_expired"] = stats.get("complaints_expired", 0) + expired
+        db.commit()
     rows = _scope_rows(db, run)
     # load every complaint needed with two queries (not one per notification)
     by_id, by_no = {}, {}
@@ -758,16 +830,27 @@ def _unit_complaints(db, run, stats, note) -> dict:
     same: list[int] = []
     outcomes: dict[str, str] = {}   # notification number -> its ONE outcome in this pass
     skipped = {k: 0 for k in SKIP_REASONS}
-    touched_published = False
+    refresh: dict[int, list[str]] = {}            # grouped complaint id -> its changed notifications
+    waiting: dict[str, list[TafeNotification]] = {}   # part number -> new notifications to place
     for k, n in enumerate(rows):
         c = by_id.get(n.complaint_id) if n.complaint_id else by_no.get(n.notification_no)
+        if c is not None and c.group_key:
+            if tafe_groups.is_unchanged(c, n):
+                same.append(c.id)
+                outcomes[n.notification_no] = "unchanged"
+            else:
+                refresh.setdefault(c.id, []).append(n.notification_no)
+            continue
         if c is None:
             reason = skip_reason(n)
             if reason:
                 skipped[reason] += 1
                 outcomes[n.notification_no] = reason
                 continue
-        if c is not None and unchanged(c, n):
+            waiting.setdefault(tafe_groups.group_key(n.part_number), []).append(n)
+            continue
+        # a complaint made for this one notification before the weekly grouping: updated as before
+        if unchanged(c, n):
             same.append(c.id)   # nothing new from TAFE: not written again
             outcomes[n.notification_no] = "unchanged"
             continue
@@ -785,16 +868,68 @@ def _unit_complaints(db, run, stats, note) -> dict:
             outcomes[n.notification_no] = "created"
         elif changed:
             updated += 1
-            touched_published |= c.status_code == PUBLISHED
             outcomes[n.notification_no] = "updated"
         else:
             linked_same += 1      # an existing complaint with nothing new (only linked to its notification)
             outcomes[n.notification_no] = "unchanged"
         if k % 25 == 24:
             db.commit()
+    db.commit()
+    # grouped complaints whose notifications TAFE changed
+    for cid, nos in refresh.items():
+        c = by_id[cid]
+        try:
+            with db.begin_nested():
+                changed = tafe_groups.refresh(db, c)
+        except Exception as e:  # noqa: BLE001
+            for no in nos:
+                skipped["failed"] += 1
+                outcomes[no] = "failed"
+            log.exception("complaint %s could not be updated", c.complaint_code)
+            note(f"complaint {c.complaint_code} could not be updated: {type(e).__name__}: {str(e)[:150]}")
+            continue
+        for no in nos:
+            outcomes[no] = "updated" if changed else "unchanged"
+        updated += len(nos) if changed else 0
+        linked_same += 0 if changed else len(nos)
+        db.commit()
+    # new notifications: one part number at a time (AI may be asked which reports are the same issue)
+    complete = True
+    for key, notes in sorted(waiting.items()):
+        if deadline is not None and deadline - time.monotonic() < 40:
+            complete = False
+            break
+        snapshot = dict(stats)
+        try:
+            with db.begin_nested():
+                touched, fresh = tafe_groups.place(db, key, notes, stats)
+                for c in touched:
+                    tafe_groups.refresh(db, c, quiet=c.id in fresh)
+        except Exception as e:  # noqa: BLE001 - recorded with its reason, never lost silently
+            for n in notes:
+                skipped["failed"] += 1
+                outcomes[n.notification_no] = "failed"
+            stats.clear()
+            stats.update(snapshot)          # nothing of this part was saved: its counts are not kept either
+            log.exception("notifications of part %s could not be grouped", key)
+            note(f"part {key}: notification(s) {', '.join(n.notification_no for n in notes)} "
+                 f"could not be saved: {type(e).__name__}: {str(e)[:150]}")
+            db.rollback()
+            continue
+        for n in notes:
+            outcomes[n.notification_no] = "created"
+        made += len(notes)
+        db.commit()
+    # TAFE complaints nobody published within TAFE_DRAFT_DAYS: ARCHIVED (never deleted) AFTER this step's new reports
+    # were counted (a complaint that got a new report now has just changed, so it gets another full period)
+    auto_deleted: list[str] = []   # kept for the run format; automatic deletion no longer exists
+    if complete:
+        archived = tafe_groups.archive_stale_drafts(db, note)
+        if archived:
+            stats["drafts_archived"] = stats.get("drafts_archived", 0) + len(archived)
     if same:   # only the "last read from TAFE" time; the complaint's own "updated" time stays as it is
         now = utcnow()
-        for part in _chunks(same):
+        for part in _chunks(sorted(set(same))):
             db.execute(update(Complaint).where(Complaint.id.in_(part))
                        .values(tafe_synced_at=now, updated_at=Complaint.updated_at)
                        .execution_options(synchronize_session=False))
@@ -803,11 +938,20 @@ def _unit_complaints(db, run, stats, note) -> dict:
     failed_n = skipped["failed"]
     other = sum(skipped.values()) - failed_n
     message = skipped_message(skipped)
-    note(f"complaints: {len(rows)} notification(s) considered: {made} created, {updated} updated, "
-         f"{unchanged_n} unchanged, {other} skipped, {failed_n} failed to save")
+    considered = len(outcomes)
+    note(f"complaints: {considered} notification(s) considered: {made} created, {updated} updated, "
+         f"{unchanged_n} unchanged, {other} skipped, {failed_n} failed to save"
+         + (f" ({len(rows) - considered} left for the next call)" if not complete else ""))
+    grouped = [f"{stats[k]} {txt}" for k, txt in (("complaints_new", "new complaint(s)"),
+                                                   ("issues_added", "new issue(s)"),
+                                                   ("repeats_merged", "repeat(s) counted into an existing issue"),
+                                                   ("taken_off_tv", "complaint(s) taken off the TV for a new issue"))
+               if stats.get(k)]
+    if grouped:
+        note("grouping so far: " + ", ".join(grouped))
     if message:
         note(message)
-    if made + updated + unchanged_n + other + failed_n != len(rows) or len(outcomes) != len(rows):
+    if complete and (made + updated + unchanged_n + other + failed_n != len(rows) or len(outcomes) != len(rows)):
         # never expected; reported in the log and the run, never hidden, and the sync goes on
         log.error("sync %s: complaint outcomes (%s) do not add up to %s notifications", run.run_key,
                   (made, updated, unchanged_n, other, failed_n), len(rows))
@@ -816,25 +960,44 @@ def _unit_complaints(db, run, stats, note) -> dict:
     stats.update({k: v for k, v in run_totals({"outcomes": outcomes}).items()
                   if k.startswith("complaints_") or k in ("skipped_reasons", "skipped_other")})
     # "history" stays in the result (always 0) so runs saved before 16/12/2026 and new ones have the same shape
-    return {"considered": len(rows), "created": made, "updated": updated, "unchanged": unchanged_n,
+    return {"considered": considered, "created": made, "updated": updated, "unchanged": unchanged_n,
             "history": 0, "skipped_other": other, "failed": failed_n,
             "skipped": {k: v for k, v in skipped.items() if v and k != "failed"},
-            "message": message, "outcomes": outcomes}
+            "message": message, "outcomes": outcomes, "complete": complete, "auto_deleted_nos": auto_deleted}
 
 
 def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
     """True when every complaint of THIS run's notifications that waits for AI was processed (False: out of time,
-    continue later). Complaints of other dates are left alone."""
+    continue later). Complaints of other dates are left alone.
+
+    Each complaint is handled on its own: if one is deleted by a person while the sync works on it (or anything
+    else goes wrong for it), it is skipped with a note in the log and the other complaints go on."""
     from .translator import ai_status
     if not ai_status()["available"]:
         note("AI steps skipped: AI is not available (check ANTHROPIC_API_KEY / AI_TRANSLATION_ENABLED)")
         return True
-    ids = [n.complaint_id for n in _scope_rows(db, run) if n.complaint_id]
-    rows = []
-    for part in _chunks(ids):
-        rows += db.execute(select(Complaint).where(Complaint.id.in_(part), Complaint.source == TAFE)
-                           .options(selectinload(Complaint.parts))).scalars().all()
+    ids = sorted({n.complaint_id for n in _scope_rows(db, run) if n.complaint_id})
     progress = progress or (lambda text: None)
+
+    def current() -> list:
+        """This run's complaints as they are NOW (one deleted meanwhile is simply not there any more)."""
+        out = []
+        for part in _chunks(ids):
+            out += db.execute(select(Complaint).where(Complaint.id.in_(part), Complaint.source == TAFE)
+                              .options(selectinload(Complaint.parts))).scalars().all()
+        return out
+
+    def guarded(cid: int, work):
+        """Run one complaint's AI work. Returns (ok, result)."""
+        try:
+            return True, work()
+        except Exception as e:  # noqa: BLE001 - one complaint must never stop the sync
+            db.rollback()
+            gone = db.get(Complaint, cid) is None
+            why = "it was deleted during the sync" if gone else f"{type(e).__name__}: {str(e)[:120]}"
+            log.warning("sync %s: AI step skipped complaint %s (%s)", run.run_key, cid, why)
+            note(f"AI: complaint {cid} skipped: {why}")
+            return False, None
 
     def translate_pass() -> bool:
         """Hindi and Tamil for this run's complaints whose English is new or changed (mode permitting). A
@@ -843,18 +1006,27 @@ def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
         from .translation_settings import auto_generate
         if not auto_generate(db):
             return True
-        todo = [c for c in rows if any(needs_translation(c, p, lg) for p in c.parts for lg in ("hi", "ta"))]
-        for k, c in enumerate(todo):
+        rows = current()
+        done = 0
+        for k, c in enumerate(rows):
             if deadline is not None and deadline - time.monotonic() < 60:
                 db.commit()
                 return False
-            progress(f"AI: Hindi and Tamil {k + 1} of {len(todo)}")
-            for w in auto_translate(db, c, None, None):
-                note(f"{c.complaint_code}: {w}")
-            db.commit()
-        if todo:
-            stats["translated"] = stats.get("translated", 0) + len(todo)
-            note(f"AI: Hindi and Tamil written for {len(todo)} complaint(s)")
+            cid = c.id
+
+            def work(c=c):
+                if not any(needs_translation(c, p, lg) for p in c.parts for lg in ("hi", "ta")):
+                    return None
+                progress(f"AI: Hindi and Tamil for {c.complaint_code}")
+                for w in auto_translate(db, c, None, None):
+                    note(f"{c.complaint_code}: {w}")
+                db.commit()
+                return True
+            ok, did = guarded(cid, work)
+            done += bool(ok and did)
+        if done:
+            stats["translated"] = stats.get("translated", 0) + done
+            note(f"AI: Hindi and Tamil written for {done} complaint(s)")
         return True
 
     if not get_settings().tafe_auto_ai:        # only the translations
@@ -862,55 +1034,71 @@ def _unit_ai(db, run, stats, note, deadline, progress=None) -> bool:
     if get_settings().ai_estimate_description:
         from .description_estimate import estimate_for_complaint, needs_estimate
         made = 0
-        for c in rows:
-            if not needs_estimate(c):
-                continue
+        for c in current():
             if deadline is not None and deadline - time.monotonic() < 90:
                 return False
-            progress(f"AI: probable description for {c.complaint_code}")
-            warnings = estimate_for_complaint(db, c)
-            db.commit()
-            made += 1
-            for w in warnings:
-                note(f"{c.complaint_code}: {w}")
+            cid = c.id
+
+            def work(c=c):
+                if not needs_estimate(c):
+                    return False
+                progress(f"AI: probable description for {c.complaint_code}")
+                for w in estimate_for_complaint(db, c):
+                    note(f"{c.complaint_code}: {w}")
+                db.commit()
+                return True
+            ok, did = guarded(cid, work)
+            made += bool(ok and did)
         if made:
             stats["estimated"] = stats.get("estimated", 0) + made
             note(f"AI: {made} probable defect description(s) written from history (TAFE text not available)")
     # Descriptions written by the older one-sentence prompts: rewrite them with the fuller explanation
-    from .tafe_complaints import needs_upgrade
-    for c in rows:
-        if needs_upgrade(c):
-            v = jload(c.tafe_values, {})
-            v["_ai_pending"] = True
-            c.tafe_values = jdump(v)
+    from .tafe_complaints import mark_upgrade, needs_upgrade
+    for c in current():
+        guarded(c.id, lambda c=c: mark_upgrade(c) if needs_upgrade(c) else None)
+    db.commit()
     if get_settings().ai_estimate_description:
         from .description_estimate import estimate_for_complaint, needs_upgrade as estimate_upgrade
         redone = 0
-        for c in rows:
-            if not estimate_upgrade(c):
-                continue
+        for c in current():
             if deadline is not None and deadline - time.monotonic() < 90:
                 db.commit()
                 return False
-            for w in estimate_for_complaint(db, c):
-                note(f"{c.complaint_code}: {w}")
-            db.commit()
-            redone += 1
+            cid = c.id
+
+            def work(c=c):
+                if not estimate_upgrade(c):
+                    return False
+                for w in estimate_for_complaint(db, c, upgrade=True):
+                    note(f"{c.complaint_code}: {w}")
+                db.commit()
+                return True
+            ok, did = guarded(cid, work)
+            redone += bool(ok and did)
         if redone:
             note(f"AI: {redone} probable description(s) rewritten with a fuller explanation")
     db.commit()
-    waiting = [c for c in rows if needs_ai(c)]
-    for k, c in enumerate(waiting):
+    tidied = 0
+    for c in current():
         if deadline is not None and deadline - time.monotonic() < 60:
             return False
-        progress(f"AI: tidying and translating {k + 1} of {len(waiting)}")
-        warnings = ai_process(db, c)
-        db.commit()
-        stats["ai_done"] = stats.get("ai_done", 0) + 1
-        for w in warnings:
-            note(f"{c.complaint_code}: {w}")
-    if waiting:
-        note(f"AI: {len(waiting)} complaint(s) tidied and translated")
+        cid = c.id
+
+        def work(c=c):
+            if not needs_ai(c):
+                return False
+            progress(f"AI: tidying and translating {c.complaint_code}")
+            warnings = ai_process(db, c)
+            db.commit()
+            for w in warnings:
+                note(f"{c.complaint_code}: {w}")
+            return True
+        ok, did = guarded(cid, work)
+        if ok and did:
+            tidied += 1
+            stats["ai_done"] = stats.get("ai_done", 0) + 1
+    if tidied:
+        note(f"AI: {tidied} complaint(s) tidied and translated")
     if not translate_pass():
         return False
     return True
@@ -972,7 +1160,22 @@ def _preview_outcome(db: Session, t: TafeNotification) -> dict:
         reason = skip_reason(t)
         if reason:
             return {"outcome": "skipped", "reason": SKIP_REASONS[reason]}
+        from .tafe_groups import active_complaints, group_key
+        home = active_complaints(db, group_key(t.part_number))
+        if home:   # counted into the part number's existing complaint (as a repeat or a new defect)
+            return {"outcome": "create", "complaint": home[0].complaint_code, "joins_existing": True}
         return {"outcome": "create"}
+    if c.group_key:
+        from .tafe_groups import is_unchanged
+        if is_unchanged(c, t):
+            return {"outcome": "unchanged", "complaint": c.complaint_code}
+        stored = db.execute(select(TafeNotification).where(
+            TafeNotification.notification_no == t.notification_no)).scalar_one_or_none()
+        fields = (("qty", "Rejected quantity"), ("status", "TAFE status"), ("lot_no", "Lot no."), ("plant", "Plant"),
+                  ("notification_date", "Notification date"), ("part_desc", "Part name"),
+                  ("defect_texts", "Defect description"), ("notification_type", "Notification type"))
+        changes = [label for attr, label in fields if stored is None or getattr(stored, attr) != getattr(t, attr)]
+        return {"outcome": "update", "complaint": c.complaint_code, "changes": changes or ["TAFE details"]}
     t.complaint_id = c.id
     if unchanged(c, t):
         return {"outcome": "unchanged", "complaint": c.complaint_code}

@@ -14,8 +14,10 @@ from ..models import SyncRun
 from ..security import require_admin
 from ..services.tafe_sync import (
     LARGE_SYNC_DAYS, RangeError, SyncBusy, busy_run, check_range, execute, now_ist, preview, reopen_failed, run_json,
-    scheduled_tick, start_manual, yesterday_ist,
+    next_scheduled, scheduled_tick, start_manual, weekday_number, yesterday_ist,
 )
+
+WEEKDAY_NAMES = {0: "Monday", 1: "Tuesday", 2: "Wednesday", 3: "Thursday", 4: "Friday", 5: "Saturday", 6: "Sunday"}
 from ..services.translator import ai_status
 from .common import err
 
@@ -37,7 +39,14 @@ def sync_status(db: Session = Depends(get_db), admin=Depends(require_admin)):
     return {
         "configured": s.tafe_configured, "tafe_url": s.tafe_url, "plants": s.tafe_plant_list,
         "company": s.tafe_company, "sync_days": s.tafe_sync_days,
-        "schedule_scope": "yesterday", "schedule_day": yesterday_ist().isoformat(),
+        "schedule_scope": "weekly" if weekday_number(s.tafe_sync_weekday) is not None else "yesterday",
+        "schedule_day": yesterday_ist().isoformat(),
+        "weekday": WEEKDAY_NAMES.get(weekday_number(s.tafe_sync_weekday)),
+        "weekly_days": s.tafe_weekly_days,
+        "next_run": (lambda t: t.isoformat(timespec="minutes") if t else None)(next_scheduled()),
+        "issues_per_complaint": s.tafe_issues_per_complaint, "expiry_days": s.tafe_expiry_days,
+        "draft_days": s.tafe_draft_days,
+        "group_with_ai": s.tafe_group_with_ai,
         "times": [t.strip() for t in s.tafe_sync_times.split(",") if t.strip()],
         "where": "vercel" if on_vercel() else "pc", "scheduler_on": (s.tafe_scheduler and not on_vercel()),
         "cron_secret_set": bool(s.cron_secret), "auto_ai": s.tafe_auto_ai, "ai": ai_status(),
@@ -147,6 +156,87 @@ def sync_continue(run_id: int, db: Session = Depends(get_db), admin=Depends(requ
     except SyncBusy as e:
         err(409, "sync_busy", str(e))
     return run_json(run)
+
+
+@router.get("/api/admin/sync/complaints")
+def sync_complaints(state: str | None = Query(None), limit: int = Query(200, ge=1, le=1000),
+                    db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """READ-ONLY: the complaints made from TAFE, each with its state - pending (draft / off the TV), published,
+    expired (its time on the TV was over) or archived (nobody published it in time, or archived by a person) - and,
+    for archived and expired ones, why and when. Restoring uses POST /api/admin/complaints/{id}/restore."""
+    from sqlalchemy.orm import selectinload
+    from ..db import utcnow
+    from ..models import TAFE, Complaint
+    from ..services.tafe_groups import STATES, archive_after, archive_event, expiry_of, state_of
+    if state is not None and state not in STATES:
+        err(422, "invalid_state", f"state must be one of: {', '.join(STATES)}.")
+    rows = db.execute(select(Complaint).where(Complaint.source == TAFE).order_by(Complaint.id.desc())
+                      .options(selectinload(Complaint.events), selectinload(Complaint.parts),
+                               selectinload(Complaint.media), selectinload(Complaint.photos),
+                               selectinload(Complaint.tafe_notifications))).scalars().all()
+    now = utcnow()
+    iso = lambda d: d.isoformat() + ("Z" if hasattr(d, "hour") else "") if d else None   # noqa: E731
+    counts = {k: 0 for k in STATES}
+    items = []
+    for c in rows:
+        st = state_of(c, now)
+        counts[st] += 1
+        if state is not None and st != state:
+            continue
+        ev = archive_event(c) if st in ("expired", "archived") else None
+        items.append({
+            "id": c.id, "complaint_code": c.complaint_code, "state": st, "status": c.status_code,
+            "part_numbers": sorted({p.part_number for p in c.parts if p.part_number}),
+            "part_name": c.part_name, "plant": c.plant, "issues": len(c.parts),
+            "notifications": len(c.tafe_notifications) if c.group_key else (1 if c.notification_no else 0),
+            "media": len(c.media) + len(c.photos),
+            "updated_at": iso(c.updated_at), "archived_at": iso(c.archived_at) if st in ("expired", "archived") else None,
+            "archive_reason": ("expired on the TV" if ev.action == "expired" else
+                               "not published in time" if ev.action == "auto_archived" else "archived by a person")
+                              if ev is not None else ("time on the TV is over" if st == "expired" else None),
+            "archive_note": ev.note if ev is not None else None,
+            "archive_after": (lambda d: d.isoformat() if d else None)(archive_after(c)),
+            "expires_at": iso(expiry_of(c)) if st == "published" else None,
+            "can_restore": c.status_code == "archived",
+        })
+        if len(items) >= limit:
+            break
+    return {"counts": counts, "items": items}
+
+
+@router.post("/api/admin/sync/runs/{run_id}/restore-deleted")
+def sync_restore_deleted(run_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """The run skipped notifications because their complaints had been deleted on purpose: allow the sync to make
+    complaints for them again (the next sync of those dates does). Nothing else is changed; nothing is created here."""
+    from ..models import TafeNotification
+    from ..services.tafe_complaints import jdump, jload
+    from ..services.tafe_sync import _log
+    run = db.get(SyncRun, run_id)
+    if not run:
+        err(404, "not_found", "Sync run not found.")
+    if busy_run(db):
+        err(409, "sync_busy", "A TAFE sync is running. Try again when it has finished.")
+    prog = jload(run.progress, {})
+    # skipped as 'deleted on purpose', and those whose complaints this run deleted (never published in time)
+    nos = sorted({no for no, o in prog.get("outcomes", {}).items() if o == "deleted"} | set(prog.get("auto_deleted_nos", [])))
+    restored, dates = [], []
+    for i in range(0, len(nos), 500):
+        for n in db.execute(select(TafeNotification).where(TafeNotification.notification_no.in_(nos[i:i + 500]))).scalars():
+            d = jload(n.detail, {})
+            if d.pop("_dismissed", None):
+                n.detail = jdump(d) if d else None
+                restored.append(n.notification_no)
+                if n.notification_date:
+                    dates.append(n.notification_date)
+    if restored:
+        _log(run, f"{len(restored)} notification(s) whose complaint had been deleted may become complaints again "
+                  f"(allowed by {admin.username}); the next sync of these dates makes them")
+    db.commit()
+    # the dates a Sync now must cover to make their complaints again
+    frm = min(dates + [run.date_from]) if restored else run.date_from
+    to = max(dates + [run.date_to]) if restored else run.date_to
+    return {"restored": len(restored), "notification_nos": sorted(restored),
+            "date_from": frm.isoformat(), "date_to": to.isoformat()}
 
 
 @router.get("/api/admin/sync/runs")

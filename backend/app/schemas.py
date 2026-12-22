@@ -68,10 +68,9 @@ class ComplaintIn(BaseModel):
     material: str | None = Field(None, max_length=200)
     inspection_date: date | None = None
     quantity_supplied: int | None = Field(None, ge=0, le=100_000_000)
-    customer_requirements: str | None = Field(None, max_length=20000)
     parts: list[PartIn] = Field(min_length=1, max_length=50)
 
-    @field_validator("plant", "material", "customer_requirements", mode="before")
+    @field_validator("plant", "material", mode="before")
     @classmethod
     def strip_text(cls, v):
         return _clean(v)
@@ -97,9 +96,8 @@ class ComplaintUpdate(BaseModel):
     material: str | None = Field(None, max_length=200)
     inspection_date: date | None = None
     quantity_supplied: int | None = Field(None, ge=0, le=100_000_000)
-    customer_requirements: str | None = Field(None, max_length=20000)
 
-    @field_validator("plant", "material", "customer_requirements", mode="before")
+    @field_validator("plant", "material", mode="before")
     @classmethod
     def strip_text(cls, v):
         return _clean(v)

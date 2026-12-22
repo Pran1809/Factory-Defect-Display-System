@@ -57,7 +57,10 @@ def update_part(part_id: int, body: PartUpdate, db: Session = Depends(get_db), a
         return finish(db, c, admin, affects_display=False)
     part.updated_at = utcnow()
     touch(c, admin)
-    if part.sort_order == min(p.sort_order for p in c.parts):
+    if c.group_key:
+        if part.tafe_values:            # a TAFE defect of a grouped complaint: the sync keeps this person's values
+            lock_fields(c, ["part." + k for k in changed], part)
+    elif part.sort_order == min(p.sort_order for p in c.parts):
         lock_fields(c, ["part." + k for k in changed])
     revoked = revoke_approval_if_changed(db, c, admin.id, parts=[part])
     record_event(db, c, "part_edited", admin.id, note=f"{part_label(c, part)}: " + ", ".join(changed))
@@ -74,6 +77,13 @@ def delete_part(part_id: int, db: Session = Depends(get_db), admin=Depends(requi
         err(409, "last_part", "A complaint needs at least one defective part.")
     label = part_label(c, part)
     files = [(m.stored_filename, m.storage_backend) for m in c.media_for(part.id)]
+    if c.group_key and part.tafe_values:
+        # a TAFE defect removed on purpose: its notifications must not come back with the next sync
+        from ..models import TafeNotification
+        from ..services.tafe_complaints import jdump, jload
+        for n in db.query(TafeNotification).filter(TafeNotification.part_id == part.id):
+            n.detail = jdump({**jload(n.detail, {}), "_dismissed": True})
+            n.complaint_id = n.part_id = None
     c.parts.remove(part)
     db.delete(part)
     db.flush()

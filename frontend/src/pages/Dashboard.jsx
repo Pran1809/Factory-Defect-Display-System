@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, fmtDate } from '../api'
+import { api, fmtDate, apiCached } from '../api'
 import AdminShell from '../components/AdminShell'
 import { ConfirmDialog } from '../components/Modal'
 import PreviewModal from '../components/PreviewModal'
@@ -12,6 +12,8 @@ const TABS = [
   ['pending', 'Pending', (s) => s.pending],
   ['archived', 'Archived', (s) => s.archived],
 ]
+
+const fmtDay = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 
 export default function Dashboard() {
   const toast = useToast()
@@ -41,7 +43,7 @@ export default function Dashboard() {
   }, [filters, page])
 
   useEffect(() => { load() }, [load])
-  useEffect(() => { api('/api/admin/defect-categories').then(setCategories).catch(() => {}); api('/api/admin/plants').then(setPlants).catch(() => {}) }, [])
+  useEffect(() => { apiCached('/api/admin/defect-categories').then(setCategories).catch(() => {}); apiCached('/api/admin/plants').then(setPlants).catch(() => {}) }, [])
 
   const setFilter = (k, v) => { setPage(1); setFilters((f) => ({ ...f, [k]: v })) }
   const onSearch = (v) => {
@@ -172,7 +174,7 @@ export default function Dashboard() {
                     <span className={`count-chip ${r.media.videos ? 'is-pass' : ''}`} title="Videos">▶ {r.media.videos}</span>
                     {r.needs_photos && r.status !== 'archived' && <div><span className="pill pill-amber">Waiting for photos</span></div>}
                   </td>
-                  <td data-label="Status"><div className="pill-stack"><StatusPill status={r.status} />{r.status !== 'published' && <><TranslationPill state={r.hindi_translation_state} lang="hi" /><TamilPill state={r.translation_state} /></>}</div></td>
+                  <td data-label="Status"><div className="pill-stack"><StatusPill status={r.status} />{r.status !== 'published' && <><TranslationPill state={r.hindi_translation_state} lang="hi" /><TamilPill state={r.translation_state} /></>}{r.archive_after && <span className="pill pill-amber" title="A TAFE complaint nobody publishes is archived automatically (not deleted; restorable from the Sync page) at the next sync on or after this date">Archived {fmtDay(r.archive_after)} if not published</span>}</div></td>
                   <td className="row-actions">
                     <button className="btn btn-sm" onClick={() => setPreview(r.id)}>Preview</button>
                     <Link className="btn btn-sm" to={`/admin/complaints/${r.id}`}>Edit</Link>

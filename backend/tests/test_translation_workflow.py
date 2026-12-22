@@ -228,16 +228,50 @@ def test_explicit_generate_failure_is_shown_as_failed(admin, ai):
 def test_validation_keeps_numbers_codes_units_and_identifiers():
     from types import SimpleNamespace
     from app.services.auto_translate import validate
-    c = SimpleNamespace(customer_requirements="Inspect lot B04 before 02/12/2026.", part_number=None,
-                        notification_no="6000310869")
-    part = SimpleNamespace(description="Notification 6000310869: 3 pcs of 2916A01401 at 12.5 mm vs 12.0 ±0.2 mm.",
-                           part_number="2916A01401")
+    c = SimpleNamespace(part_number=None, notification_no="6000310869")
+    part = SimpleNamespace(description="Notification 6000310869: 3 pcs of 2916A01401 at 12.5 mm vs 12.0 ±0.2 mm. "
+                                       "Inspect lot B04 before 02/12/2026.", part_number="2916A01401")
     good = ("अधिसूचना 6000310869: 2916A01401 के 3 पीस 12.5 mm, सीमा 12.0 ±0.2 mm। लॉट B04 की जाँच 02/12/2026 से पहले करें।")
     assert validate(c, part, "hi", good) == []
     bad = validate(c, part, "hi", "अधिसूचना: कुछ पुर्जों का माप गलत है, सीमा से बाहर है। लॉट की जाँच जल्द करें, धन्यवाद।")
     text = " ".join(bad)
     for must in ("6000310869", "2916A01401", "12.5", "0.2", "B04", "2026", "mm", "tolerance"):
         assert must in text, must
+
+
+def test_tafe_codes_and_glued_words_are_checked_sensibly():
+    """Seen on 21/12/2026: false or doubled review warnings and a good short Tamil text rejected."""
+    from types import SimpleNamespace as NS
+    from app.services.auto_translate import validate
+    from app.services.translator import TAMIL_CHARS, looks_like, unglue
+    c = NS(part_number=None, notification_no=None)
+    # words TAFE wrote without spaces are not a code that must be copied letter for letter
+    store = NS(description="Store Notification NO: 27000031994ESBR/24537 21NOSRECDINBAREMETALCOND", part_number=None)
+    ok = "Store Notification NO: 27000031994ESBR/24537 के अनुसार 21 NOS bare metal condition में मिले। जाँच करें।"
+    assert validate(c, store, "hi", ok) == []
+    # a missing code is one problem, not "the number 01 is missing" as well
+    b01 = NS(description="B01 Pipe bracket welding taper noticed", part_number=None)
+    assert validate(c, b01, "hi", "पाइप ब्रैकेट की वेल्डिंग में टेपर (taper) पाया गया है।") == ["the code B01 is missing"]
+    assert validate(c, b01, "hi", "B01 पाइप ब्रैकेट की वेल्डिंग में टेपर (taper) पाया गया है।") == []
+    # a code stuck to the next word is still a code
+    assert unglue("B05Seat rail mtg stud welding direction wrong") == "B05 Seat rail mtg stud welding direction wrong"
+    b05 = NS(description="B05Seat rail mtg stud welding direction wrong", part_number=None)
+    assert validate(c, b05, "hi", "Seat rail mtg stud की वेल्डिंग की दिशा गलत है।") == ["the code B05 is missing"]
+    assert validate(c, b05, "ta", "B05 Seat rail mtg stud-இல் welding செய்யப்பட்ட திசை தவறாக உள்ளது.") == []
+    # a short Tamil text that keeps English part names is real Tamil
+    assert looks_like("Deflector-ன் MTG stud உடைந்துள்ளது.", TAMIL_CHARS)
+    assert not looks_like("The deflector MTG stud is broken ஆம்", TAMIL_CHARS)
+
+
+def test_codes_in_the_description_are_kept_by_the_prompt():
+    from types import SimpleNamespace as NS
+    from app.services.translator import PROMPTS, build_user_message
+    for prompt in PROMPTS.values():
+        assert "B01" in prompt and "copy each one exactly" in prompt and "customer requirement" not in prompt.lower()
+    c = NS(plant="1000", customer_name=None, part_name=None, part_number=None, drawing_number=None,
+           machine_number=None, material=None, batch_number=None, quantity_supplied=None)
+    p = NS(part_number="X", quantity_rejected=1, defect_category=None, description="B05Seat rail stud bent")
+    assert "B05 Seat rail stud bent" in build_user_message(c, p, "ta")
 
 
 # ---------------------------------------------------------------- Worker TV
@@ -261,7 +295,7 @@ def test_worker_tv_shows_only_approved_translations(admin, ai):
 
 def test_tafe_import_gets_translations_once_and_sync_does_not_repeat_them(admin, ai, tafe):  # noqa: F811
     day = date(2027, 11, 1)    # a date no other test uses: only this test's complaint is in the sync's range
-    tafe.tips1, tafe.tips2 = [row("9500000001", day, "1000", "2916A01401", "Adaptor tight 12.5 mm")], []
+    tafe.tips1, tafe.tips2 = [row("9500000001", day, "1000", "2916A01441", "Adaptor tight 12.5 mm")], []   # its own part
     body = {"confirmed": True, "date_from": day.isoformat(), "date_to": day.isoformat()}
     run = admin.post("/api/admin/sync/start", json=body, headers=H).json()
     assert run["status"] == "done" and any("Hindi and Tamil written for 1" in line for line in run["log"]), \
@@ -277,7 +311,7 @@ def test_tafe_import_gets_translations_once_and_sync_does_not_repeat_them(admin,
 
 def test_tafe_import_is_not_blocked_by_ai_failure(admin, ai, tafe):  # noqa: F811
     day = date(2027, 11, 2)    # unique to this test
-    tafe.tips1, tafe.tips2 = [row("9500000002", day, "1000", "2916A01401", "Adaptor tight")], []
+    tafe.tips1, tafe.tips2 = [row("9500000002", day, "1000", "2916A01431", "Adaptor tight")], []   # its own part
     ai.mode = "rate_limit"
     run = admin.post("/api/admin/sync/start", json={"confirmed": True, "date_from": day.isoformat(),
                                                     "date_to": day.isoformat()}, headers=H).json()

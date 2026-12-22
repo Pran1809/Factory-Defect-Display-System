@@ -41,15 +41,20 @@ def next_complaint_code(db: Session, year: int) -> str:
 
 
 def source_hash(c: Complaint, part: DefectivePart) -> str:
-    """Fingerprint of the English a translation is written from: the description and the customer requirements."""
-    values = [HASH_VERSION, str(part.description or "").strip(), str(c.customer_requirements or "").strip()]
+    """Fingerprint of the English a translation is written from: the defect description, plus the complaint's
+    STORED customer requirements. Requirements are no longer shown or edited (21/12/2026), but older translations
+    were written from description + requirements, so the stored value stays in the fingerprint: their translations
+    keep matching and stay on the TV, and no new AI translation is triggered. For a complaint without requirements
+    (every new one) the value is empty, exactly as before."""
+    values = [HASH_VERSION, str(part.description or "").strip(), str(getattr(c, "customer_requirements", None) or "").strip()]
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
 def legacy_source_hash(c: Complaint, part: DefectivePart) -> str:
-    """The fingerprint used before 16/12/2026 (also over background fields). Only read, never written."""
+    """The fingerprint used before 16/12/2026 (also over background fields). Only read, never written.
+    (Its second value is the stored customer requirements, kept for exactly this reason.)"""
     values = [str(v or "").strip() for v in (
-        part.description, c.customer_requirements, c.part_name, c.part_number, c.drawing_number, c.batch_number,
+        part.description, getattr(c, "customer_requirements", None), c.part_name, c.part_number, c.drawing_number, c.batch_number,
         c.material, part.defect_category, c.quantity_supplied, part.quantity_rejected,
         c.machine_number, part.part_number)]
     while len(values) > HASH_ALWAYS and not values[-1]:
@@ -172,6 +177,11 @@ def change_status(db: Session, c: Complaint, new_status: str, admin_id: int | No
     c.status_code = new_status
     if new_status == PUBLISHED:
         c.published_at = now
+        if c.source == "tafe":         # TAFE complaints leave the TV after TAFE_EXPIRY_DAYS (0: never)
+            from datetime import timedelta
+            from ..config import get_settings
+            days = get_settings().tafe_expiry_days
+            c.expires_at = now + timedelta(days=days) if days else None
     elif new_status == UNPUBLISHED:
         c.unpublished_at = now
     elif new_status == ARCHIVED:

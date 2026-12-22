@@ -19,7 +19,7 @@ REQ = "No burr allowed on any edge. Hole diameter must be 8.00 ±0.05 mm."
 
 
 def single(admin, **kw):
-    r = new_complaint(admin, part_list=[part()], customer_requirements=REQ, material="SPCC 2.0 mm", **kw)
+    r = new_complaint(admin, part_list=[part()], material="SPCC 2.0 mm", **kw)
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -69,7 +69,7 @@ def test_full_lifecycle(admin, fake_anthropic):
     assert sent["body"]["model"] == "test-model" and sent["body"]["max_tokens"] > 0
     system, user = sent["body"]["system"], sent["body"]["messages"][0]["content"]
     assert "Keep these EXACTLY as written in English" in system and "Never more than 2 sentences" in system
-    assert part()["description"] in user and REQ in user and "Plant: Plant A" in user and "Part Number: BR-2207" in user
+    assert part()["description"] in user and "requirement" not in user.lower() and "Plant: Plant A" in user and "Part Number: BR-2207" in user
     from app.services.translator import tidy
     p = r.json()["parts"][0]
     assert p["translation"]["tamil_text"] == tidy(TAMIL) and p["translation"]["source"] == "ai"
@@ -366,10 +366,11 @@ def test_translation_hash_is_compatible_with_earlier_versions():
         return hashlib.sha256(json.dumps(vals, ensure_ascii=False).encode()).hexdigest()
 
     for machine, part_no, qty in ((None, None, None), ("M1", None, None), (None, "AB-1", 5), ("M1", "AB-1", 0)):
-        c = NS(customer_requirements="req", part_name="pn", part_number="PID", drawing_number="D", batch_number="B",
+        c = NS(part_name="pn", part_number="PID", drawing_number="D", batch_number="B",
                material="mat", quantity_supplied=100, machine_number=machine)
         p = NS(description="text", defect_category="Burr", quantity_rejected=qty, part_number=part_no)
-        legacy = ["text", "req", "pn", "PID", "D", "B", "mat", "Burr", 100, qty, machine, part_no]
+        # None: no stored customer requirements (the field is hidden, its stored values still count)
+        legacy = ["text", None, "pn", "PID", "D", "B", "mat", "Burr", 100, qty, machine, part_no]
         assert legacy_source_hash(c, p) == old(legacy), (machine, part_no, qty)
         assert hash_matches(old(legacy), c, p) and hash_matches(source_hash(c, p), c, p)
     # the plant does not change it (renaming a plant must not withdraw approvals)

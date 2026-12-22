@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, fmtDateTime } from '../api'
+import { api, fmtDateTime, apiCached } from '../api'
 import AdminShell from '../components/AdminShell'
 import MediaManager, { DEFAULT_LIMITS } from '../components/MediaManager'
 import { ConfirmDialog } from '../components/Modal'
@@ -10,7 +10,7 @@ import TafePanel from '../components/TafePanel'
 import { StatusPill, TamilPill, TranslationPill } from '../components/Status'
 import { useToast } from '../components/Toast'
 
-const COMMON_EMPTY = { complaint_type: '', plant: '', material: '', inspection_date: '', quantity_supplied: '', customer_requirements: '' }
+const COMMON_EMPTY = { complaint_type: '', plant: '', material: '', inspection_date: '', quantity_supplied: '' }
 const PART_EMPTY = { part_number: '', defect_category: '', description: '', quantity_rejected: '' }
 let keyCounter = 0
 const newKey = () => `p${++keyCounter}`
@@ -20,7 +20,7 @@ const commonOf = (d) => Object.fromEntries(Object.keys(COMMON_EMPTY).map((k) => 
 const partFormOf = (p) => Object.fromEntries(Object.keys(PART_EMPTY).map((k) => [k, String(p?.[k] ?? '')]))
 const commonPayload = (f) => ({
   complaint_type: f.complaint_type, plant: f.plant.trim(), material: f.material.trim() || null,
-  inspection_date: f.inspection_date || null, customer_requirements: f.customer_requirements.trim() || null,
+  inspection_date: f.inspection_date || null,
   quantity_supplied: f.quantity_supplied === '' ? null : Number(f.quantity_supplied),
 })
 const badCount = (v) => v !== '' && (!Number.isInteger(Number(v)) || Number(v) < 0)
@@ -48,6 +48,8 @@ const EVENT_LABELS = {
   hindi_needs_review: 'Hindi needs review (a check failed)', tamil_needs_review: 'Tamil needs review (a check failed)',
   hindi_failed: 'Hindi could not be written (AI error)', tamil_failed: 'Tamil could not be written (AI error)',
   created_from_tafe: 'Created from TAFE Channel', tafe_updated: 'Updated from TAFE Channel',
+  auto_archived: 'Archived automatically: not published in time (nothing deleted)',
+  expired: 'Expired: taken off the TV automatically and archived (nothing deleted)',
   tafe_value_used: 'TAFE value used', tafe_change_ignored: 'TAFE change ignored',
   root_cause_drafted: 'Root cause suggested by AI', root_cause_accepted: 'Root cause accepted', root_cause_discarded: 'Root cause discarded',
 }
@@ -111,9 +113,9 @@ export default function ComplaintEditor() {
   }
 
   useEffect(() => {
-    api('/api/admin/defect-categories').then(setCategories).catch(() => {})
-    api('/api/admin/plants').then(setPlants).catch(() => {})
-    api('/api/admin/upload-limits').then((l) => setLimits({ ...DEFAULT_LIMITS, ...l })).catch(() => {})
+    apiCached('/api/admin/defect-categories').then(setCategories).catch(() => {})
+    apiCached('/api/admin/plants').then(setPlants).catch(() => {})
+    apiCached('/api/admin/upload-limits').then((l) => setLimits({ ...DEFAULT_LIMITS, ...l })).catch(() => {})
     if (isNew) { setDetail(null); setCommon({ ...COMMON_EMPTY }); setParts([blankPart()]); setHistory([]); return }
     setLoadError('')
     api(`/api/admin/complaints/${id}`).then((d) => applyDetail(d, { fresh: true })).catch((e) => setLoadError(e.message))
@@ -395,11 +397,6 @@ export default function ComplaintEditor() {
                     <input type="number" min={0} inputMode="numeric" value={common.quantity_supplied} onChange={setC('quantity_supplied')}
                       aria-invalid={!!cErrors.quantity_supplied} />
                     {cErrors.quantity_supplied && <span className="field-error">{cErrors.quantity_supplied}</span>}
-                  </label>
-                  <label className="field span-2">
-                    <span>Customer requirements</span>
-                    <small className="muted">What the customer expects from now on: limits, checks, packing, documentation.</small>
-                    <textarea rows={3} value={common.customer_requirements} onChange={setC('customer_requirements')} />
                   </label>
                 </div>
                 <datalist id="plants">{plants.map((p) => <option key={p} value={p} />)}</datalist>

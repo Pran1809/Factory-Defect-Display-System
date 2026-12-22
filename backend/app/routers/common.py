@@ -17,7 +17,7 @@ def err(status: int, code: str, message: str, **extra):
 def load_options():
     return (selectinload(Complaint.parts).selectinload(DefectivePart.translations),
             selectinload(Complaint.parts).selectinload(DefectivePart.hindi_translations),
-            selectinload(Complaint.media))
+            selectinload(Complaint.media), selectinload(Complaint.tafe_notifications))
 
 
 def load(db: Session, complaint_id: int, lock: bool = False) -> Complaint:
