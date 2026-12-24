@@ -268,8 +268,12 @@ function TvVideo({ item, single, onBusy, onDone }) {
   heldRef.current = held
   const [failed, setFailed] = useState(false)
   const [take, setTake] = useState(0) // a new number gives a completely new <video> element
+  const mounted = useRef(Date.now().toString(36))
   const key = `v-${item.id}`
   const freeSlot = () => { if (slot.current === item.id) slot.current = null }
+  // A replacement player asks at a new address, so the browser cannot answer from memory with the link that just
+  // failed: the server hands out a fresh one. The first player keeps the normal address (and the browser's cache).
+  const src = take ? `${item.url}${item.url.includes('?') ? '&' : '?'}retry=${mounted.current}-${take}` : item.url
 
   useEffect(() => {
     const v = ref.current
@@ -292,10 +296,15 @@ function TvVideo({ item, single, onBusy, onDone }) {
     const byItself = !heldRef.current && slot.current == null // this one should keep running
     if (byItself) play()
 
-    let last = -1, still = 0
+    let last = -1, lastDrawn = -1, still = 0
     const watch = byItself && setInterval(() => {
       if (heldRef.current || document.hidden) { still = 0; return } // a worker is in charge
-      if (v.currentTime !== last) { last = v.currentTime; still = 0; return }
+      // Running means the time moves AND pictures are decoded: a TV can count the seconds with a black picture.
+      const drawn = v.getVideoPlaybackQuality?.().totalVideoFrames
+      const moving = v.currentTime !== last && (drawn === undefined || drawn !== lastDrawn)
+      last = v.currentTime
+      lastDrawn = drawn
+      if (moving) { still = 0; return }
       still += 1
       if (still === PLAY_AGAIN_AFTER) play()
       else if (still >= NEW_PLAYER_AFTER && take < MAX_NEW_PLAYERS) {
@@ -312,7 +321,7 @@ function TvVideo({ item, single, onBusy, onDone }) {
       remember(key, v.ended || replaced ? 0 : v.currentTime)
       freeSlot()
       release(item.id)
-      unloadVideo(v, item.url)
+      unloadVideo(v, src)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id, take])
@@ -324,7 +333,7 @@ function TvVideo({ item, single, onBusy, onDone }) {
   }
   return (
     <div className="tv-video" onPointerDownCapture={used} onKeyDownCapture={used}>
-      <video key={take} ref={ref} src={item.url} controls playsInline preload="metadata" loop={single && !held}
+      <video key={take} ref={ref} src={src} controls muted playsInline preload="metadata" loop={single && !held}
         onPlay={() => { if (heldRef.current) engage(item.id) }}
         onPause={(e) => { if (!e.currentTarget.ended) { release(item.id); freeSlot(); onBusy(false) } }}
         onEnded={(e) => {
@@ -333,7 +342,13 @@ function TvVideo({ item, single, onBusy, onDone }) {
           if (single) e.currentTarget.play().catch(() => {})
           else { freeSlot(); onDone() }
         }}
-        onError={() => { setFailed(true); freeSlot(); release(item.id); onBusy(false) }} />
+        onError={() => {
+          freeSlot()
+          release(item.id)
+          onBusy(false)
+          if (take < MAX_NEW_PLAYERS) setTake(take + 1) // often an expired link: ask for a fresh one first
+          else setFailed(true)
+        }} />
       {failed && <p className="tv-video-failed">This screen cannot play “{item.original_filename}”.</p>}
     </div>
   )
