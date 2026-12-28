@@ -37,8 +37,9 @@ class FakeBucket:
         self._check()
         return len(self.objects[key][0]) if key in self.objects else None
 
-    def signed_url(self, key):
+    def signed_url(self, key, fresh=False):
         self._check()
+        self.fresh_links = getattr(self, "fresh_links", 0) + (1 if fresh else 0)
         return f"https://fake-project.supabase.co/storage/v1/object/sign/defect-media/{key}?token=read-{key}"
 
     def remaining(self, key):
@@ -149,6 +150,19 @@ def test_file_link_redirects_to_signed_url_with_access_rules(admin, bucket, app_
     finally:
         r = admin.post("/api/auth/login", json={"username": "admin", "password": "Plant#Quality26"}, headers=H)
         assert r.status_code == 200
+
+
+def test_tv_retry_gets_a_fresh_link_that_is_never_cached(admin, bucket):
+    """A TV player that failed asks again with ?retry=: it gets a newly signed link and the redirect is not cached
+    (the normal address keeps its cacheable redirect)."""
+    cid, (p1, _) = two_parts(admin)
+    assert add_media(admin, cid, [jpg("one.jpg")], part_id=p1).status_code == 201
+    m = rows(cid)[0]
+    r = admin.get(f"/api/media/{m.id}/file?v=abc", headers=H, follow_redirects=False)
+    assert r.status_code == 302 and "max-age" in r.headers["cache-control"] and bucket.fresh_links == 0
+    r = admin.get(f"/api/media/{m.id}/file?v=abc&retry=k1-1", headers=H, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["cache-control"] == "no-store" and bucket.fresh_links == 1
+    assert r.headers["location"].startswith("https://fake-project.supabase.co/")
 
 
 def test_storage_outage_is_a_clear_error_and_keeps_nothing(admin, bucket):
@@ -364,6 +378,28 @@ def test_signed_links_are_reused_while_fresh(monkeypatch):
     assert s.signed_url("complaint_1/a.jpg") == a and len(calls) == 1
     s._signed["complaint_1/a.jpg"] = (a, time.time() + 100)  # nearly expired
     assert s.signed_url("complaint_1/a.jpg") != a and len(calls) == 2
+
+
+def test_fresh_links_bypass_the_cache_at_most_once_a_minute(monkeypatch):
+    """fresh=True asks Supabase for a new link, but not more than once a minute per file (no flooding)."""
+    from app.config import get_settings
+    from app.services.media_store import SupabaseStore
+    calls = []
+
+    class FakeBucketApi:
+        def create_signed_url(self, key, ttl):
+            calls.append((key, ttl))
+            return {"signedURL": f"https://x.supabase.co/storage/v1/object/sign/defect-media/{key}?token={len(calls)}"}
+
+    s = SupabaseStore()
+    monkeypatch.setattr(s, "bucket", lambda: FakeBucketApi())
+    monkeypatch.setattr(get_settings(), "supabase_signed_url_seconds", 3600)
+    a = s.signed_url("complaint_1/v.mp4")
+    assert s.signed_url("complaint_1/v.mp4", fresh=True) == a and len(calls) == 1  # just issued: still fresh
+    s._signed["complaint_1/v.mp4"] = (a, time.time() + 3600 - 120)  # issued two minutes ago
+    b = s.signed_url("complaint_1/v.mp4", fresh=True)
+    assert b != a and len(calls) == 2
+    assert s.signed_url("complaint_1/v.mp4") == b and len(calls) == 2  # the new link is reused normally
 
 
 def test_secrets_never_leave_the_server(admin, bucket):

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { EMBED } from './tv'
+import { count, reloadReason } from './diagnostics'
+import { RECOVER_HARD, clearRecovery, recoveryAllowed, recoveryDone } from './recovery'
 
 /**
  * Safe periodic reload of the TV page.
@@ -14,12 +16,14 @@ import { EMBED } from './tv'
  *     reload cannot leave the TV with an error page when the network is down
  * After the reload the TV continues with the complaint that was next. In browser full-screen mode a reload would
  * leave full screen (a browser only enters it after a button press), so there the screen is rebuilt in place instead.
+ * A recovery asked for by recovery.js uses the same safe moment and checks, without waiting for `hours`.
  */
 const LAST_KEY = 'defect-display-last-reload'
 const RESUME_KEY = 'defect-display-resume'
 const CHECK_EVERY = 4 * 60 * 1000   // how often the page itself is test-downloaded once a reload is due
 const CHECK_VALID = 5 * 60 * 1000   // how long such a test counts
 const RESUME_VALID = 2 * 60 * 1000  // a saved position older than this is ignored
+const PAGE_CHECK_TIMEOUT = 20 * 1000 // a test download that hangs counts as failed
 
 const store = (s) => { try { return window[s] } catch { return null } }
 const read = (s, k) => { try { return store(s)?.getItem(k) } catch { return null } }
@@ -31,8 +35,9 @@ export function reloadHours(serverValue) {
   return Number.isFinite(h) && h > 0 ? h : 0
 }
 
+/** A video that is really playing (a stalled one, waiting for data it does not get, does not count). */
 export function anyVideoPlaying(root = document) {
-  return [...root.querySelectorAll('video')].some((v) => !v.paused && !v.ended)
+  return [...root.querySelectorAll('video')].some((v) => !v.paused && !v.ended && v.readyState >= 3)
 }
 
 /** The complaint the TV should continue with after a reload (null if none or older than 2 minutes). */
@@ -51,24 +56,29 @@ export function useSafeReload({ hours, online, onSoft }) {
   const state = useRef({})
   state.current = { hours: EMBED ? 0 : hours, online, onSoft }
 
-  const due = useCallback(() => {
+  const scheduled = useCallback(() => {
     const { hours: h } = state.current
     if (!h) return false
     const ms = h * 3600 * 1000, now = Date.now()
     const last = Number(read('localStorage', LAST_KEY)) || 0
     return now - started.current >= ms && now - last >= ms * 0.9
   }, [])
+  const due = useCallback(() => scheduled() || (!EMBED && recoveryAllowed()), [scheduled])
 
   // Once a reload is due, check now and then that the page itself still downloads.
   useEffect(() => {
     const check = () => {
-      if (!due() || Date.now() - pageOk.current < Math.min(CHECK_EVERY, (state.current.hours * 3600 * 1000) / 2)) return
-      fetch(location.pathname + location.search, { cache: 'no-store' })
+      const every = state.current.hours ? Math.min(CHECK_EVERY, (state.current.hours * 3600 * 1000) / 2) : CHECK_EVERY
+      if (!due() || Date.now() - pageOk.current < every) return
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null
+      const timer = ctrl && setTimeout(() => ctrl.abort(), PAGE_CHECK_TIMEOUT)
+      fetch(location.pathname + location.search, { cache: 'no-store', signal: ctrl?.signal })
         .then((r) => { if (r.ok) pageOk.current = Date.now() })
-        .catch(() => {})
+        .catch(() => count('pageCheckFailed'))
+        .finally(() => clearTimeout(timer))
     }
     check()
-    const t = setInterval(check, Math.min(60 * 1000, Math.max(1000, (state.current.hours * 3600 * 1000) / 4)))
+    const t = setInterval(check, state.current.hours ? Math.min(60 * 1000, Math.max(1000, (state.current.hours * 3600 * 1000) / 4)) : 60 * 1000)
     return () => clearInterval(t)
   }, [due, hours])
 
@@ -76,12 +86,14 @@ export function useSafeReload({ hours, online, onSoft }) {
   const tryReload = useCallback((nextId) => {
     if (!due() || !state.current.online || Date.now() - pageOk.current > CHECK_VALID) return false
     if (anyVideoPlaying()) return false
-    write('localStorage', LAST_KEY, String(Date.now()))
+    const recovery = !scheduled() // otherwise it is the planned reload
+    if (recovery) recoveryDone()
+    else { write('localStorage', LAST_KEY, String(Date.now())); clearRecovery(); reloadReason('scheduled') }
     if (nextId != null) write('sessionStorage', RESUME_KEY, JSON.stringify({ id: nextId, at: Date.now() }))
-    if (document.fullscreenElement && state.current.onSoft) { state.current.onSoft(); return true }
+    if (document.fullscreenElement && state.current.onSoft && !(recovery && RECOVER_HARD)) { state.current.onSoft(); return true }
     location.reload()
     return true
-  }, [due])
+  }, [due, scheduled])
 
   return tryReload
 }

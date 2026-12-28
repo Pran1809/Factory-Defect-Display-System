@@ -16,7 +16,7 @@ export function PhotoBadge({ kind, size = 'md', label = true, style }) {
  * Shows an image fully (object-fit: contain) and pins the badge to the bottom-left corner
  * of the visible picture itself, not the empty letterbox around it.
  */
-export function FittedImage({ src, alt, kind, badgeSize = 'md', label = true, className = '', onLoad }) {
+export function FittedImage({ src, alt, kind, badgeSize = 'md', label = true, className = '', onLoad, onError }) {
   const boxRef = useRef(null)
   const [natural, setNatural] = useState(null)
   const [box, setBox] = useState(null)
@@ -48,7 +48,7 @@ export function FittedImage({ src, alt, kind, badgeSize = 'md', label = true, cl
     <div ref={boxRef} className={`fitted ${className}`}>
       <div className={`fitted-frame frame-${kind}`} style={size || { width: '100%', height: '100%', visibility: natural ? 'visible' : 'hidden' }}>
         <img src={src} alt={alt} draggable="false"
-          onLoad={(e) => { setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight }); onLoad?.() }} />
+          onLoad={(e) => { setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight }); onLoad?.() }} onError={onError} />
         {natural && <PhotoBadge kind={kind} size={badgeSize} label={showLabel} style={badgeStyle} />}
       </div>
     </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { count, event } from './diagnostics'
 
 const CACHE_KEY = 'defect-display-feed-v2'
 const readCache = () => { try { return JSON.parse(localStorage.getItem(CACHE_KEY)) } catch { return null } }
@@ -7,6 +8,7 @@ const writeCache = (d) => { try { localStorage.setItem(CACHE_KEY, JSON.stringify
 export const DEFAULT_POLL_SECONDS = 60 // the server's TV_POLL_SECONDS overrides this
 const RETRY_SECONDS = 15              // while the server cannot be reached
 const MAX_SOCKET_FAILURES = 3         // live connection never opened this often in a row: stop trying (poll only)
+const FEED_TIMEOUT_MS = 20 * 1000     // a feed request that hangs is given up (otherwise polling would wait for ever)
 
 /**
  * Published complaints for the TV.
@@ -23,15 +25,20 @@ export default function useFeed() {
   const [checkedAt, setCheckedAt] = useState(null) // last successful contact with the server
   const versionRef = useRef(feed?.version)
   const inflight = useRef(null)
+  const wasOnline = useRef(true)
 
   const fetchFeed = useCallback(async () => {
     if (inflight.current) return inflight.current
     inflight.current = (async () => {
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null
+      const timer = ctrl && setTimeout(() => ctrl.abort(), FEED_TIMEOUT_MS)
       try {
         // no-cache: always asks the server, which answers 304 (no body) when nothing changed
-        const res = await fetch('/api/public/display', { cache: 'no-cache' })
+        const res = await fetch('/api/public/display', { cache: 'no-cache', signal: ctrl?.signal })
         if (!res.ok) throw new Error(String(res.status))
         const data = await res.json()
+        if (!wasOnline.current) event('online')
+        wasOnline.current = true
         setOnline(true)
         setCheckedAt(new Date())
         if (data.version !== versionRef.current) {
@@ -39,9 +46,13 @@ export default function useFeed() {
           setFeed(data)
           writeCache(data)
         }
-      } catch {
+      } catch (e) {
+        count(e?.name === 'AbortError' ? 'feedTimeout' : 'feedFail')
+        if (wasOnline.current) event('offline', { msg: String(e?.name === 'AbortError' ? 'timeout' : e?.message || e).slice(0, 80) })
+        wasOnline.current = false
         setOnline(false)
       } finally {
+        clearTimeout(timer)
         inflight.current = null
       }
     })()
