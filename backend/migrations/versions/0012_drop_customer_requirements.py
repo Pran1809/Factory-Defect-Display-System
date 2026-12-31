@@ -1,18 +1,15 @@
-"""Remove "Customer requirements" from complaints (owner's decision, 21/12/2026).
+"""Customer requirements: hidden from the app, KEPT in the database (owner's decision, 21/12/2026; made
+non-destructive 21/12/2026).
 
-DESTRUCTIVE: drops the column complaints.customer_requirements and the text stored in it. Take a backup first
-on any database whose requirements text should be kept (see PRODUCTION-UPGRADE-0011-to-0012.sql).
-
-Translations are not affected for complaints that had no requirements (their fingerprint keeps an empty value in
-the requirements' place). A translation that also translated requirements text now shows "the English changed"
-and is written again from the defect description alone.
+This revision originally dropped complaints.customer_requirements and the text stored in it. It now changes
+NOTHING: the column and every stored value stay. The app no longer shows or edits the field (models.py keeps it
+only so translation fingerprints of old complaints stay valid). The revision id is kept so databases that are
+already at 0012 and databases that are not follow the same chain; 0013 puts the column back (empty) on any
+database where the earlier, destructive version of this revision already ran.
 
 Revision ID: 0012
 Revises: 0011
 """
-from alembic import op
-import sqlalchemy as sa
-from sqlalchemy.dialects import mysql
 
 revision = '0012'
 down_revision = '0011'
@@ -21,10 +18,8 @@ depends_on = None
 
 
 def upgrade():
-    op.drop_column('complaints', 'customer_requirements')
+    pass   # non-destructive: the column and its values are kept
 
 
 def downgrade():
-    # The column comes back empty: the removed text cannot be restored from here (only from a backup).
-    op.add_column('complaints', sa.Column('customer_requirements', sa.Text().with_variant(mysql.MEDIUMTEXT(), 'mysql'),
-                                          nullable=True))
+    pass

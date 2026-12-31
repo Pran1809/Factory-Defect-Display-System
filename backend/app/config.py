@@ -151,8 +151,9 @@ class Settings(BaseSettings):
     tafe_expiry_days: int = Field(21, ge=0, le=365)  # a published TAFE complaint leaves the TV after this many days
                                             # (it is archived, not deleted); 0 = never
     tafe_draft_days: int = Field(7, ge=0, le=365)  # a TAFE complaint never published (draft, or taken off the TV
-                                            # and not published again) is DELETED this many days after its last change
-                                            # (new TAFE report or a person's edit); checked at every sync. 0 = never
+                                            # and not published again) is ARCHIVED (never deleted; restorable, media
+                                            # kept) this many days after its last change (new TAFE report or a
+                                            # person's edit); checked at every sync. 0 = never
     tafe_group_with_ai: bool = True         # AI decides which TAFE reports of one part number are the same issue
                                             # (without AI: similar wording only)
     tafe_scheduler: bool = False            # PC only: run the sync at TAFE_SYNC_TIMES while the server runs.

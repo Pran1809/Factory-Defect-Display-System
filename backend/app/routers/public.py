@@ -83,7 +83,7 @@ def photo_file(photo_id: int, request: Request, db: Session = Depends(get_db)):
     is_public = p.complaint.status_code == PUBLISHED
     if not is_public and not admin_from_request(request, db):
         raise HTTPException(404)  # unpublished photos are not visible publicly
-    return storage.serve(p.stored_filename, p.storage_backend, p.mime_type, is_public)
+    return storage.serve(p.stored_filename, p.storage_backend, p.mime_type, is_public, fresh="retry" in request.query_params)
 
 
 @router.get("/api/media/{media_id}/file")
@@ -98,7 +98,7 @@ def media_file(media_id: int, request: Request, db: Session = Depends(get_db)):
     is_public = m.complaint.status_code == PUBLISHED
     if not is_public and not admin_from_request(request, db):
         raise HTTPException(404)
-    return storage.serve(m.stored_filename, m.storage_backend, m.mime_type, is_public)
+    return storage.serve(m.stored_filename, m.storage_backend, m.mime_type, is_public, fresh="retry" in request.query_params)
 
 
 @router.websocket("/ws/display")

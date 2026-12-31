@@ -369,7 +369,7 @@ def test_translation_hash_is_compatible_with_earlier_versions():
         c = NS(part_name="pn", part_number="PID", drawing_number="D", batch_number="B",
                material="mat", quantity_supplied=100, machine_number=machine)
         p = NS(description="text", defect_category="Burr", quantity_rejected=qty, part_number=part_no)
-        # None: the removed customer requirements count as empty
+        # None: no stored customer requirements (the field is hidden, its stored values still count)
         legacy = ["text", None, "pn", "PID", "D", "B", "mat", "Burr", 100, qty, machine, part_no]
         assert legacy_source_hash(c, p) == old(legacy), (machine, part_no, qty)
         assert hash_matches(old(legacy), c, p) and hash_matches(source_hash(c, p), c, p)

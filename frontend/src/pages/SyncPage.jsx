@@ -158,7 +158,7 @@ export default function SyncPage() {
               <div><dt>Plants</dt><dd>{status.plants.join(', ')} (company {status.company})</dd></div>
               <div><dt>Complaints</dt><dd>One complaint per <strong>part number</strong> with up to {status.issues_per_complaint} defects (more: a second complaint). Reports of the same issue are counted together: times reported and total quantity. {status.group_with_ai && status.auto_ai && status.ai?.available ? 'AI decides which reports are the same issue.' : 'Same issue = similar wording.'} Always drafts.</dd></div>
               <div><dt>Next week</dt><dd>New reports join the part's complaint while it is active. A repeat keeps it on the TV; a <strong>new issue</strong> takes it off the TV until it is published again.</dd></div>
-              <div><dt>Not published</dt><dd>{status.draft_days ? <>A TAFE complaint nobody publishes within <strong>{status.draft_days} days</strong> of its last change (draft, or taken off the TV) is <strong>deleted</strong> at the next sync. Hand-typed drafts stay.</> : 'TAFE drafts stay until someone deals with them.'}</dd></div>
+              <div><dt>Not published</dt><dd>{status.draft_days ? <>A TAFE complaint nobody publishes within <strong>{status.draft_days} days</strong> of its last change (draft, or taken off the TV) is <strong>archived</strong> at the next sync (never deleted: photos, videos and history stay; restore it below). Hand-typed drafts stay.</> : 'TAFE drafts stay until someone deals with them.'}</dd></div>
               <div><dt>On the TV</dt><dd>{status.expiry_days ? <>TAFE complaints leave the TV <strong>{status.expiry_days} days</strong> after publishing (archived, can be restored). Complaints typed in by hand stay.</> : 'TAFE complaints stay until someone archives them.'}</dd></div>
               <div><dt>AI after sync</dt><dd>{status.auto_ai ? (status.ai.available ? 'tidies the text, picks a category, drafts Hindi and Tamil' : `off: ${status.ai.message}`) : 'off (TAFE_AUTO_AI=false)'}</dd></div>
             </dl>
@@ -250,8 +250,81 @@ export default function SyncPage() {
           </div>
         )}
       </section>
+      <TafeComplaints refreshKey={runs.length + (live ? 1 : 0)} />
+
       <p className="muted small">New complaints appear as drafts in <Link to="/admin">Complaints</Link> (filter "From TAFE Channel"). Add photos, check the text and publish.</p>
     </AdminShell>
+  )
+}
+
+const STATE_TABS = [
+  ['pending', 'Pending', 'amber', 'Drafts and complaints taken off the TV: waiting for a person to check and publish them.'],
+  ['published', 'Published', 'pass', 'On the TV now.'],
+  ['expired', 'Expired', 'neutral', 'Their time on the TV is over; archived (nothing deleted).'],
+  ['archived', 'Archived', 'muted', 'Not published in time, or archived by a person. Nothing is deleted: restore one to work on it again.'],
+]
+
+/** TAFE complaints by state, with Restore for archived and expired ones. Restore = back to "not published" (never
+ *  straight onto the TV); its photos, videos, history and TAFE links were kept while it was archived. */
+function TafeComplaints({ refreshKey }) {
+  const toast = useToast()
+  const [tab, setTab] = useState('pending')
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const [working, setWorking] = useState(0)
+  const load = useCallback(async () => {
+    try { setData(await api(`/api/admin/sync/complaints?state=${tab}`)); setError('') } catch (e) { setError(e.message) }
+  }, [tab])
+  useEffect(() => { load() }, [load, refreshKey])
+  const restore = async (c) => {
+    setWorking(c.id)
+    try {
+      await api(`/api/admin/complaints/${c.id}/restore`, { method: 'POST' })
+      toast(`${c.complaint_code} restored: it is not on the TV; check it and publish it when ready.`)
+      load()
+    } catch (e) { toast(e.message, 'error') } finally { setWorking(0) }
+  }
+  const counts = data?.counts || {}
+  const [, , , help] = STATE_TABS.find(([k]) => k === tab)
+  return (
+    <section className="panel" aria-label="Complaints from TAFE Channel">
+      <div className="panel-title-row"><h2>Complaints from TAFE Channel</h2><button className="btn btn-sm" onClick={load}>Refresh</button></div>
+      <div className="seg" role="tablist" aria-label="Complaint state">
+        {STATE_TABS.map(([k, label, tone]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={`btn btn-sm${tab === k ? ' btn-primary' : ''}`} onClick={() => setTab(k)}>
+            {label} <span className={`pill pill-${tone}`}>{counts[k] ?? '–'}</span>
+          </button>
+        ))}
+      </div>
+      <p className="muted small">{help}</p>
+      {error && <div className="callout callout-reject">{error}</div>}
+      {data && data.items.length === 0 && <p className="muted">None.</p>}
+      {data && data.items.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Complaint</th><th>Part number</th><th>Reports</th><th>Media</th><th>{tab === 'published' ? 'Leaves the TV' : tab === 'pending' ? 'Archived if not published' : 'Archived'}</th><th><span className="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+              {data.items.map((c) => (
+                <tr key={c.id}>
+                  <td data-label="Complaint"><Link to={`/admin/complaints/${c.id}`}>{c.complaint_code}</Link>{c.part_name && <div className="muted small">{c.part_name}</div>}</td>
+                  <td data-label="Part number">{c.part_numbers.join(', ') || '–'}</td>
+                  <td data-label="Reports">{c.notifications}{c.issues > 1 ? ` · ${c.issues} issues` : ''}</td>
+                  <td data-label="Media">{c.media}</td>
+                  <td className="small" data-label="When">
+                    {tab === 'published' && (c.expires_at ? fmtDateTime(c.expires_at) : 'never')}
+                    {tab === 'pending' && (c.archive_after ? fmtDay(c.archive_after) : 'never')}
+                    {(tab === 'expired' || tab === 'archived') && <>{fmtDateTime(c.archived_at)}{c.archive_reason && <div className="muted">{c.archive_reason}</div>}</>}
+                  </td>
+                  <td className="row-actions">
+                    {c.can_restore && <button className="btn btn-sm" disabled={working === c.id} onClick={() => restore(c)}>{working === c.id ? 'Restoring…' : 'Restore'}</button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -286,7 +359,8 @@ function groupingText(s) {
     n(s.repeats_merged, 'repeat counted', 'repeats counted')]
   if (s.taken_off_tv) out.push(`${s.taken_off_tv} taken off the TV for a new issue`)
   if (s.complaints_expired) out.push(`${s.complaints_expired} expired (archived)`)
-  if (s.drafts_deleted) out.push(`${s.drafts_deleted} never published, deleted`)
+  if (s.drafts_deleted) out.push(`${s.drafts_deleted} never published, deleted`)   // runs made by older versions
+  if (s.drafts_archived) out.push(`${s.drafts_archived} never published, archived (restorable)`)
   return out.join(', ')
 }
 
@@ -328,7 +402,7 @@ function RunTotals({ s }) {
         {reasons && <><br /><strong>Skipped:</strong> {reasons}.</>}
         {s.complaints_failed ? <><br /><strong>Failed to save:</strong> {s.complaints_failed} (the reason is in the log below).</> : null}
       </p>
-      {(s.complaints_new || s.issues_added || s.repeats_merged || s.complaints_expired || s.drafts_deleted) ? (
+      {(s.complaints_new || s.issues_added || s.repeats_merged || s.complaints_expired || s.drafts_deleted || s.drafts_archived) ? (
         <p className="small"><strong>Grouped by part number:</strong> {groupingText(s)}.</p>
       ) : null}
       {!(listedOk && outcomeOk) && <div className="callout callout-reject">These figures do not add up. Please report this run; the log below has the details.</div>}

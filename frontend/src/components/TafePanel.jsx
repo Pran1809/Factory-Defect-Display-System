@@ -27,8 +27,8 @@ export default function TafePanel({ detail, onDetail }) {
     } catch (e) { toast(e.message, 'error') } finally { setBusy('') }
   }
 
-  const delAfter = detail.delete_after
-  if (t.grouped) return <GroupedTafe t={t} busy={busy} act={act} locked={locked} conflicts={conflicts} deleteAfter={delAfter} />
+  const archAfter = detail.archive_after
+  if (t.grouped) return <GroupedTafe t={t} busy={busy} act={act} locked={locked} conflicts={conflicts} archiveAfter={archAfter} />
 
   return (
     <section className="panel tafe-panel">
@@ -43,7 +43,7 @@ export default function TafePanel({ detail, onDetail }) {
         {t.status && <span className="pill pill-amber">{t.status}</span>}
         {n.priority_type && <span className="pill pill-muted">{n.priority_type}</span>}
       </div>
-      {delAfter && <DeleteWarning date={delAfter} />}
+      {archAfter && <ArchiveNotice date={archAfter} />}
 
       {conflicts.length > 0 && (
         <div className="callout callout-amber">
@@ -120,7 +120,7 @@ function LockCell({ k, locked, busy, act }) {
 }
 
 /** A complaint made by the weekly sync: one part number, up to 3 defects, each with the TAFE reports counted in it. */
-function GroupedTafe({ t, busy, act, locked, conflicts, deleteAfter }) {
+function GroupedTafe({ t, busy, act, locked, conflicts, archiveAfter }) {
   return (
     <section className="panel tafe-panel">
       <div className="panel-title-row">
@@ -132,7 +132,7 @@ function GroupedTafe({ t, busy, act, locked, conflicts, deleteAfter }) {
         {t.status && <span className="pill pill-amber">{t.status}</span>}
         {t.expires_at && <span className="pill pill-muted" title="TAFE complaints leave the TV after this date (archived, can be restored)">On the TV until {fmtDate(t.expires_at)}</span>}
       </div>
-      {deleteAfter && <DeleteWarning date={deleteAfter} />}
+      {archiveAfter && <ArchiveNotice date={archiveAfter} />}
 
       {conflicts.length > 0 && (
         <div className="callout callout-amber">
@@ -219,10 +219,11 @@ function GroupedTafe({ t, busy, act, locked, conflicts, deleteAfter }) {
 }
 
 /** A TAFE complaint nobody publishes is deleted automatically (TAFE_DRAFT_DAYS after its last change). */
-function DeleteWarning({ date }) {
+function ArchiveNotice({ date }) {
   return (
     <div className="callout callout-amber small">
-      <strong>Not published yet:</strong> this complaint is deleted automatically at the first sync on or after {fmtDate(date)} unless you publish it.
+      <strong>Not published yet:</strong> this complaint is archived automatically at the first sync on or after {fmtDate(date)} unless you publish it.
+      Nothing is deleted: its photos, videos and history stay, and it can be restored from the Sync page.
       Editing it, or a new TAFE report for this part, gives it another week.
     </div>
   )

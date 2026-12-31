@@ -246,17 +246,21 @@ def delete_files(stored_filenames: list[str]) -> None:
     delete_stored([(n, LOCAL) for n in stored_filenames])
 
 
-def serve(key: str, backend: str, mime: str, public: bool):
+def serve(key: str, backend: str, mime: str, public: bool, fresh: bool = False):
     """Response for one stored file: the file itself (local) or a redirect to a short-lived signed link (Supabase).
-    The address the TV and dashboards use (/api/media/<id>/file) never changes."""
+    The address the TV and dashboards use (/api/media/<id>/file) never changes.
+    fresh (the TV asks again after a failed playback): a newly signed link, and the redirect is never cached."""
     if (backend or LOCAL) == SUPABASE:
         store = get_store(SUPABASE)
         try:
-            url = store.signed_url(key)
+            url = store.signed_url(key, fresh=True) if fresh else store.signed_url(key)
         except StorageError as e:
             storage_failed(e)
-        keep = max(0, min(store.remaining(key) - 60, 1800))  # the browser may reuse the redirect, never past the link's life
-        cache = f"{'public' if public else 'private'}, max-age={keep}"
+        if fresh:
+            cache = "no-store"
+        else:
+            keep = max(0, min(store.remaining(key) - 60, 1800))  # the browser may reuse the redirect, never past the link's life
+            cache = f"{'public' if public else 'private'}, max-age={keep}"
         return RedirectResponse(url, status_code=302, headers={"Cache-Control": cache, "Referrer-Policy": "no-referrer"})
     path = file_path(key)
     if not path.exists():

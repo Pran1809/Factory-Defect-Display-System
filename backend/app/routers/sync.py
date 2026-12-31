@@ -158,6 +158,52 @@ def sync_continue(run_id: int, db: Session = Depends(get_db), admin=Depends(requ
     return run_json(run)
 
 
+@router.get("/api/admin/sync/complaints")
+def sync_complaints(state: str | None = Query(None), limit: int = Query(200, ge=1, le=1000),
+                    db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """READ-ONLY: the complaints made from TAFE, each with its state - pending (draft / off the TV), published,
+    expired (its time on the TV was over) or archived (nobody published it in time, or archived by a person) - and,
+    for archived and expired ones, why and when. Restoring uses POST /api/admin/complaints/{id}/restore."""
+    from sqlalchemy.orm import selectinload
+    from ..db import utcnow
+    from ..models import TAFE, Complaint
+    from ..services.tafe_groups import STATES, archive_after, archive_event, expiry_of, state_of
+    if state is not None and state not in STATES:
+        err(422, "invalid_state", f"state must be one of: {', '.join(STATES)}.")
+    rows = db.execute(select(Complaint).where(Complaint.source == TAFE).order_by(Complaint.id.desc())
+                      .options(selectinload(Complaint.events), selectinload(Complaint.parts),
+                               selectinload(Complaint.media), selectinload(Complaint.photos),
+                               selectinload(Complaint.tafe_notifications))).scalars().all()
+    now = utcnow()
+    iso = lambda d: d.isoformat() + ("Z" if hasattr(d, "hour") else "") if d else None   # noqa: E731
+    counts = {k: 0 for k in STATES}
+    items = []
+    for c in rows:
+        st = state_of(c, now)
+        counts[st] += 1
+        if state is not None and st != state:
+            continue
+        ev = archive_event(c) if st in ("expired", "archived") else None
+        items.append({
+            "id": c.id, "complaint_code": c.complaint_code, "state": st, "status": c.status_code,
+            "part_numbers": sorted({p.part_number for p in c.parts if p.part_number}),
+            "part_name": c.part_name, "plant": c.plant, "issues": len(c.parts),
+            "notifications": len(c.tafe_notifications) if c.group_key else (1 if c.notification_no else 0),
+            "media": len(c.media) + len(c.photos),
+            "updated_at": iso(c.updated_at), "archived_at": iso(c.archived_at) if st in ("expired", "archived") else None,
+            "archive_reason": ("expired on the TV" if ev.action == "expired" else
+                               "not published in time" if ev.action == "auto_archived" else "archived by a person")
+                              if ev is not None else ("time on the TV is over" if st == "expired" else None),
+            "archive_note": ev.note if ev is not None else None,
+            "archive_after": (lambda d: d.isoformat() if d else None)(archive_after(c)),
+            "expires_at": iso(expiry_of(c)) if st == "published" else None,
+            "can_restore": c.status_code == "archived",
+        })
+        if len(items) >= limit:
+            break
+    return {"counts": counts, "items": items}
+
+
 @router.post("/api/admin/sync/runs/{run_id}/restore-deleted")
 def sync_restore_deleted(run_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
     """The run skipped notifications because their complaints had been deleted on purpose: allow the sync to make

@@ -87,6 +87,10 @@ class Complaint(TimestampMixin, Base):
     inspection_date: Mapped[date | None] = mapped_column(Date)
     defect_category: Mapped[str | None] = mapped_column(String(120))
     original_complaint: Mapped[str | None] = mapped_column(LongText)  # historical; now the defective part's description
+    # Customer requirements: no longer shown or edited (owner's decision, 21/12/2026), but the column and every stored
+    # value are KEPT. Old translations were written from description + requirements, so their fingerprint still reads
+    # this value (services/lifecycle.source_hash); nothing writes it any more.
+    customer_requirements: Mapped[str | None] = mapped_column(LongText)
 
     # Rejection Hub: where the complaint came from, and the TAFE Channel link
     source: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual", nullable=False)

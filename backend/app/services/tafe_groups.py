@@ -97,8 +97,8 @@ def last_change(c: Complaint):
     return c.updated_at or c.created_at
 
 
-def delete_after(c: Complaint):
-    """The India-time DATE from which a never-published TAFE complaint is deleted (at the next sync on or after it);
+def archive_after(c: Complaint):
+    """The India-time DATE from which a never-published TAFE complaint is ARCHIVED (at the next sync on or after it);
     None when the rule does not apply to it."""
     days = get_settings().tafe_draft_days
     if not days or c.source != TAFE or c.status_code not in (DRAFT, UNPUBLISHED) or not last_change(c):
@@ -106,37 +106,36 @@ def delete_after(c: Complaint):
     return (last_change(c) + IST_OFFSET).date() + timedelta(days=days)
 
 
-def delete_stale_drafts(db: Session, note=None, today=None, nos_out: list | None = None) -> list[str]:
-    """Delete TAFE complaints that nobody published within TAFE_DRAFT_DAYS of their last change (new TAFE report or
-    a person's edit): drafts, and complaints taken off the TV and not published again. Complaints typed in by hand
-    are never touched. Their notifications are marked 'deleted on purpose' (the Sync page can bring them back).
+AUTO_ARCHIVED = "auto_archived"   # history action of a draft archived by this rule (the TV expiry uses "expired")
+
+
+def archive_stale_drafts(db: Session, note=None, today=None) -> list[str]:
+    """ARCHIVE TAFE complaints that nobody published within TAFE_DRAFT_DAYS of their last change (new TAFE report or
+    a person's edit): drafts, and complaints taken off the TV and not published again. Nothing is deleted: the
+    complaint, its history, its photos and videos and its links to the TAFE notifications all stay, and it can be
+    restored (Sync page, or the complaint's Restore button). Complaints typed in by hand are never touched.
     Counted in whole India-time days, so last Sunday's drafts go at this Sunday's sync."""
-    from . import storage
-    from .tafe_complaints import discard_complaint
     if not get_settings().tafe_draft_days:
         return []
     today = today or (utcnow() + IST_OFFSET).date()
-    rows = db.execute(select(Complaint).where(Complaint.source == TAFE, Complaint.status_code.in_([DRAFT, UNPUBLISHED]))
-                      .options(selectinload(Complaint.media), selectinload(Complaint.photos),
-                               selectinload(Complaint.tafe_notifications))).scalars().all()
-    gone, files = [], []
+    rows = db.execute(select(Complaint).where(Complaint.source == TAFE, Complaint.status_code.in_([DRAFT, UNPUBLISHED]))).scalars().all()
+    archived = []
     for c in rows:
-        due = delete_after(c)
+        due = archive_after(c)
         if due is not None and due <= today:
-            gone.append(c.complaint_code)
-            if nos_out is not None:
-                nos_out += [n.notification_no for n in c.tafe_notifications]
-            files += discard_complaint(db, c)
-            log.info("complaint %s deleted automatically: not published within %s days of its last change",
+            change_status(db, c, ARCHIVED, None, AUTO_ARCHIVED,
+                          f"Archived automatically: not published within {get_settings().tafe_draft_days} days of its "
+                          "last change. Nothing was deleted; restore it to work on it again.")
+            archived.append(c.complaint_code)
+            log.info("complaint %s archived automatically: not published within %s days of its last change",
                      c.complaint_code, get_settings().tafe_draft_days)
-    if gone:
+    if archived:
         db.commit()
-        storage.delete_stored(files)
         if note:
-            note(f"{len(gone)} TAFE complaint(s) never published within {get_settings().tafe_draft_days} days deleted: "
-                 + ", ".join(gone[:20]) + (" ..." if len(gone) > 20 else "")
-                 + " (their notifications can be brought back from this page)")
-    return gone
+            note(f"{len(archived)} TAFE complaint(s) not published within {get_settings().tafe_draft_days} days "
+                 "archived (nothing deleted; restorable from this page): "
+                 + ", ".join(archived[:20]) + (" ..." if len(archived) > 20 else ""))
+    return archived
 
 
 # ---------------------------------------------------------------- same issue?
@@ -426,3 +425,26 @@ def grouping_totals(db: Session, outcomes: dict, made_complaints, made_parts) ->
     new_c = len({c for c, _ in rows} & made_c)
     new_p = len({p for _, p in rows} & made_p)
     return {"complaints_new": new_c, "issues_added": new_p, "repeats_merged": max(0, len(rows) - new_p)}
+
+
+# ---------------------------------------------------------------- states shown on the Sync page
+
+STATES = ("pending", "published", "expired", "archived")
+
+
+def archive_event(c: Complaint):
+    """The history entry that archived the complaint (latest one), or None."""
+    evs = [e for e in c.events if e.to_status == ARCHIVED]
+    return max(evs, key=lambda e: (e.created_at, e.id)) if evs else None
+
+
+def state_of(c: Complaint, now=None) -> str:
+    """pending: draft or taken off the TV (not on the TV, waiting for a person); published: on the TV;
+    expired: archived because its time on the TV was over (or past that time and about to be archived);
+    archived: archived because nobody published it in time, or archived by a person."""
+    if c.status_code == PUBLISHED:
+        return "expired" if is_expired(c, now) else "published"
+    if c.status_code == ARCHIVED:
+        ev = archive_event(c)
+        return "expired" if ev is not None and ev.action == "expired" else "archived"
+    return "pending"

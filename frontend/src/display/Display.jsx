@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Logo from '../components/Logo'
 import Slide from './Slide'
 import useFeed from './useFeed'
-import { usePreloadNext } from './preload'
+import { releaseWarm, usePreloadNext } from './preload'
 import { reloadHours, takeResume, useSafeReload } from './reload'
 import { EMBED, SLIDE_SECONDS, SPEED, TvContext, forget } from './tv'
+import { DIAG_PANEL, DiagPanel, count, event, startDiagnostics } from './diagnostics'
+import { RECOVER, RECOVER_STUCK_MIN, pageError, requestRecovery, startRecovery } from './recovery'
+import { unloadVideo } from './Gallery'
+
+if (!EMBED) { startDiagnostics(); startRecovery() } // not in the small previews inside the admin pages
+// ?wakelock=0: do not ask the browser to keep the screen on
+const WAKE_LOCK = new URLSearchParams(location.search).get('wakelock') !== '0'
 
 // Virtual canvas: always 1920x1080 (true 16:9), scaled to the screen with letterboxing.
 const W = 1920, H = 1080
@@ -14,7 +21,7 @@ const NONE = []
 export default function Display() {
   // A 'soft' reload (used in full-screen mode, where a real reload would leave full screen) rebuilds the whole screen.
   const [generation, setGeneration] = useState(0)
-  const soft = useCallback(() => { forget(); setGeneration((g) => g + 1) }, [])
+  const soft = useCallback(() => { forget(); releaseWarm(); setGeneration((g) => g + 1) }, [])
   return <TvScreen key={generation} onSoftReload={soft} />
 }
 
@@ -39,7 +46,7 @@ function TvScreen({ onSoftReload }) {
   }, [])
 
   const tryReload = useSafeReload({ hours: reloadHours(feed?.settings?.reload_hours), online, onSoft: onSoftReload })
-  const { index, go, tv, playing } = useRotation(complaints, feed?.settings?.video_max_hold_seconds, tryReload)
+  const { index, go, tv, playing, lastStart, hold } = useRotation(complaints, feed?.settings?.video_max_hold_seconds, tryReload)
   // Nothing published: no rotation, so look for a safe moment every minute.
   useEffect(() => {
     if (complaints.length) return undefined
@@ -49,16 +56,74 @@ function TvScreen({ onSoftReload }) {
   usePreloadNext(complaints, index)   // the next complaint's photos load while this one is shown
   const c = fontsReady ? complaints[index] : null
   const idle = useIdleCursor()
+  useReleaseOnChange(c?.id)
+  useMediaWhenHidden()
+  // The rotation timer is restarted at least every complaint (20 s) or worker hold: if it has not been for minutes,
+  // the screen is stuck. Ask for a recovery and try it at once (reload.js still checks that it is safe).
+  const tryRef = useRef(tryReload)
+  tryRef.current = tryReload
+  useEffect(() => {
+    if (!RECOVER || !complaints.length) return undefined
+    const limit = Math.max(RECOVER_STUCK_MIN * 60, hold + 120) * SPEED * 1000
+    // A hidden page (screensaver, another app) has its timers slowed by the browser: that is not a stuck screen.
+    let visibleSince = Date.now()
+    const onVis = () => { if (document.visibilityState === 'visible') visibleSince = Date.now() }
+    document.addEventListener('visibilitychange', onVis)
+    const t = setInterval(() => {
+      const now = Date.now()
+      if (document.hidden || now - visibleSince < limit || now - lastStart.current < limit) return
+      requestRecovery('rotation-stuck')
+      tryRef.current(null)
+    }, 30 * 1000)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis) }
+  }, [complaints.length, hold, lastStart])
   return (
     <div className={`tv-viewport ${EMBED ? 'is-embed' : ''} ${idle ? 'is-idle' : ''}`}>
       <div className="tv-stage" style={{ width: W, height: H, transform: `translate(-50%, -50%) scale(${scale})` }}>
         {c
-          ? <TvContext.Provider value={tv}><Slide key={c.id} c={c} /></TvContext.Provider>
+          ? <TvContext.Provider value={tv}><SlideGuard key={c.id} id={c.id}><Slide c={c} /></SlideGuard></TvContext.Provider>
           : <Empty ready={!!feed && !complaints.length} online={online} />}
         <Footer index={index} total={complaints.length} go={go} playing={playing} online={online} live={live} />
       </div>
+      {DIAG_PANEL && <DiagPanel />}
     </div>
   )
+}
+
+/** A complaint whose screen fails to draw is left out (the rotation moves on) instead of blanking the whole TV. */
+class SlideGuard extends Component {
+  constructor(props) { super(props); this.state = { failed: false } }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(error) {
+    count('slideCrash')
+    event('slideCrash', { id: this.props.id, msg: String(error?.message || error).slice(0, 160) })
+    pageError()
+  }
+  render() { return this.state.failed ? null : this.props.children }
+}
+
+/** When the complaint changes, photos of the old one that are still downloading are stopped (nothing waits for them). */
+function useReleaseOnChange(id) {
+  useLayoutEffect(() => {
+    if (id == null) return undefined
+    const el = document.querySelector(`.tv-stage .tv-slide[data-complaint="${id}"]`)
+    return () => {
+      el?.querySelectorAll('img').forEach((img) => { if (!img.complete) img.removeAttribute('src') })
+    }
+  }, [id])
+}
+
+/** Hidden page (screensaver, another app): videos pause. Page closed: videos let go of everything they hold. */
+function useMediaWhenHidden() {
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden) document.querySelectorAll('video').forEach((v) => { try { v.pause() } catch { /* gone */ } })
+    }
+    const onHide = () => document.querySelectorAll('video').forEach((v) => unloadVideo(v, v.getAttribute('src')))
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('pagehide', onHide)
+    return () => { document.removeEventListener('visibilitychange', onVis); window.removeEventListener('pagehide', onHide) }
+  }, [])
 }
 
 /**
@@ -77,6 +142,7 @@ function useRotation(list, holdSetting, beforeAutoAdvance) {
   const now = useRef({})
   now.current = { list, index, hold: Math.max(SLIDE_SECONDS, holdSetting || DEFAULT_HOLD), beforeAutoAdvance }
   const timer = useRef(null)
+  const lastStart = useRef(Date.now()) // when the timer was last (re)started; watched for a stuck screen
   const engaged = useRef(new Set()) // videos a worker is playing
   const slot = useRef(null)
   const alive = useRef(true)
@@ -94,6 +160,7 @@ function useRotation(list, holdSetting, beforeAutoAdvance) {
   const start = useCallback(() => {
     clearTimeout(timer.current)
     if (!alive.current) return
+    lastStart.current = Date.now()
     const seconds = engaged.current.size ? now.current.hold : SLIDE_SECONDS
     timer.current = setTimeout(() => {
       engaged.current.clear()
@@ -132,7 +199,7 @@ function useRotation(list, holdSetting, beforeAutoAdvance) {
   }, [go])
 
   const tv = useMemo(() => ({ held, touch, engage, release, slot }), [held, touch, engage, release])
-  return { index, go, tv, playing }
+  return { index, go, tv, playing, lastStart, hold: now.current.hold }
 }
 
 function Footer({ index, total, go, playing, online, live }) {
@@ -190,19 +257,57 @@ function useFullScreen() {
     else document.documentElement.requestFullscreen?.().catch(() => {})
   }, [])
   useEffect(() => {
-    if (EMBED) return
+    if (EMBED) return undefined
     const onKey = (e) => { if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) toggle() }
     window.addEventListener('keydown', onKey)
-    let lock
-    const wake = async () => { try { lock = await navigator.wakeLock?.request('screen') } catch { /* unsupported */ } }
-    wake()
-    const onVis = () => document.visibilityState === 'visible' && wake()
+    return () => window.removeEventListener('keydown', onKey)
+  }, [toggle])
+  useWakeLock()
+  return toggle
+}
+
+/**
+ * Keeps asking the browser to keep the screen on: at the start, whenever the page is visible again, when the
+ * browser lets go of the lock by itself, and once a minute if it is not held. A browser without the feature or
+ * one that refuses it is noted once in the diagnostics (not every minute).
+ */
+function useWakeLock() {
+  useEffect(() => {
+    if (EMBED || !WAKE_LOCK) return undefined
+    if (!navigator.wakeLock) { event('wakeLockUnsupported'); return undefined }
+    let lock = null, asking = false, stopped = false, refusedNoted = false, retry
+    const acquire = async () => {
+      if (stopped || asking || document.visibilityState !== 'visible' || (lock && !lock.released)) return
+      asking = true
+      try {
+        const l = await navigator.wakeLock.request('screen')
+        if (stopped) { l.release?.(); return }
+        lock = l
+        count('wakeLockOn')
+        l.addEventListener?.('release', () => {
+          if (lock === l) lock = null
+          if (stopped) return
+          count('wakeLockLost')
+          clearTimeout(retry)
+          retry = setTimeout(acquire, 1000)
+        })
+      } catch (e) {
+        count('wakeLockRefused')
+        if (!refusedNoted) { refusedNoted = true; event('wakeLockRefused', { msg: String(e?.name || e).slice(0, 80) }) }
+      } finally {
+        asking = false
+      }
+    }
+    acquire()
+    const t = setInterval(acquire, 60 * 1000)
+    const onVis = () => { if (document.visibilityState === 'visible') acquire() }
     document.addEventListener('visibilitychange', onVis)
     return () => {
-      window.removeEventListener('keydown', onKey)
+      stopped = true
+      clearInterval(t)
+      clearTimeout(retry)
       document.removeEventListener('visibilitychange', onVis)
       lock?.release?.()
     }
-  }, [toggle])
-  return toggle
+  }, [])
 }

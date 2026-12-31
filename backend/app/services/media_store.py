@@ -105,12 +105,14 @@ class SupabaseStore:
                 return int(v)
         return -1
 
-    def signed_url(self, key: str) -> str:
-        """A link to read one object. Reused while more than half of its life is left (keeps browser caches warm)."""
+    def signed_url(self, key: str, fresh: bool = False) -> str:
+        """A link to read one object. Reused while more than half of its life is left (keeps browser caches warm).
+        fresh: always ask for a new link (a player that failed with the cached one asks again)."""
         ttl = max(60, get_settings().supabase_signed_url_seconds)
         now = time.time()
         hit = self._signed.get(key)
-        if hit and hit[1] - now > ttl / 2:
+        # fresh is honoured at most once a minute per file, so asking again cannot flood the storage service
+        if hit and (hit[1] - now > ttl / 2 if not fresh else now - (hit[1] - ttl) < 60):
             return hit[0]
         try:
             res = self.bucket().create_signed_url(key, ttl)

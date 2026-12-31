@@ -920,13 +920,13 @@ def _unit_complaints(db, run, stats, note, deadline=None) -> dict:
             outcomes[n.notification_no] = "created"
         made += len(notes)
         db.commit()
-    # TAFE complaints nobody published within TAFE_DRAFT_DAYS: deleted AFTER this step's new reports were counted
-    # (a complaint that got a new report now has just changed, so it gets another full period)
-    auto_deleted: list[str] = []
+    # TAFE complaints nobody published within TAFE_DRAFT_DAYS: ARCHIVED (never deleted) AFTER this step's new reports
+    # were counted (a complaint that got a new report now has just changed, so it gets another full period)
+    auto_deleted: list[str] = []   # kept for the run format; automatic deletion no longer exists
     if complete:
-        gone = tafe_groups.delete_stale_drafts(db, note, nos_out=auto_deleted)
-        if gone:
-            stats["drafts_deleted"] = stats.get("drafts_deleted", 0) + len(gone)
+        archived = tafe_groups.archive_stale_drafts(db, note)
+        if archived:
+            stats["drafts_archived"] = stats.get("drafts_archived", 0) + len(archived)
     if same:   # only the "last read from TAFE" time; the complaint's own "updated" time stays as it is
         now = utcnow()
         for part in _chunks(sorted(set(same))):
