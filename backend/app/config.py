@@ -132,6 +132,10 @@ class Settings(BaseSettings):
     tafe_url: str = "https://wb01.tafechannel.com"
     tafe_user: str | None = None
     tafe_pass: str | None = None
+    # An administrator can change the TAFE login on the TAFE sync page. It is then stored encrypted in the database and
+    # used instead of TAFE_USER / TAFE_PASS. This is the encryption key (32+ random characters; REQUIRED on Vercel for
+    # that, auto-generated into data/ on the PC). If it is lost or changed, the TAFE login must be entered again.
+    tafe_cred_key: str | None = None
     tafe_company: str = "TAFE"
     tafe_vendor: str = "DS1615"             # our supplier code on TAFE Channel
     tafe_plants: str = "1000,1030"          # plant codes to read, comma separated
@@ -241,6 +245,27 @@ class Settings(BaseSettings):
     @property
     def cors_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    def resolved_tafe_cred_key(self) -> str:
+        """The key that encrypts the saved TAFE login: TAFE_CRED_KEY, otherwise (on this PC only) a random key kept in
+        backend/data/tafe_cred_key. Separate from SECRET_KEY, so changing that one does not lose the TAFE login."""
+        key = (self.tafe_cred_key or "").strip()
+        if len(key) >= MIN_SECRET_KEY_LENGTH:
+            return key
+        if key or on_vercel():   # a short key is a mistake everywhere: never replaced silently
+            problem = "is not set" if not key else f"is too short ({len(key)} characters)"
+            raise ConfigurationError(
+                f"TAFE_CRED_KEY {problem}. Add TAFE_CRED_KEY to the server settings (Vercel: Settings -> Environment "
+                f"Variables; at least {MIN_SECRET_KEY_LENGTH} random characters), then redeploy or restart.")
+        key_file = BACKEND_DIR / "data" / "tafe_cred_key"
+        try:
+            key_file.parent.mkdir(parents=True, exist_ok=True)
+            if not key_file.exists():
+                key_file.write_text(secrets.token_urlsafe(48))
+            return key_file.read_text().strip()
+        except OSError as e:
+            raise ConfigurationError(f"TAFE_CRED_KEY is not set and {key_file.parent} cannot be written here. Set "
+                                     "TAFE_CRED_KEY in the host's environment variables.") from e
 
     def resolved_secret_key(self) -> str:
         """Use SECRET_KEY if set, otherwise (on this PC only) a random key persisted in backend/data/secret_key."""

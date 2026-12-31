@@ -11,7 +11,7 @@ Usage (from the project folder, with the project's Python):
 update / leave unchanged / skip. Nothing is saved to the database.
 --confirm-large: needed for more than 31 days or a start date more than 400 days ago (the Sync page asks the same).
 
-It reads TAFE_USER / TAFE_PASS and DATABASE_URL from backend\\.env. READ-ONLY on TAFE: it only signs in and searches.
+It uses the TAFE login saved on the TAFE sync page (else TAFE_USER / TAFE_PASS) and DATABASE_URL from backend\\.env. READ-ONLY on TAFE: it only signs in and searches.
 Every notification read becomes a draft complaint, whatever its date (nothing is published).
 TAFE only answers computers in India.
 """
@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from app.config import get_settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
+from app.services import tafe_login  # noqa: E402
 from app.services.tafe_sync import RangeError, SyncBusy, check_range, execute, preview, run_json, start_manual  # noqa: E402
 
 
@@ -41,8 +42,14 @@ def main() -> int:
     ap.add_argument("--confirm-large", action="store_true", help="confirm a long range or an old start date")
     a = ap.parse_args()
     s = get_settings()
-    if not s.tafe_configured:
-        print("TAFE_USER and TAFE_PASS are not set in backend\\.env.")
+    with SessionLocal() as db:
+        try:
+            login = tafe_login.current(db)
+        except tafe_login.LoginUnreadable as e:
+            print(e)
+            return 2
+    if login is None:
+        print("The TAFE login is not set. Enter it on the TAFE sync page.")
         return 2
     to = a.date_to or date.today()
     frm = a.date_from or to - timedelta(days=(a.days or s.tafe_sync_days) - 1)

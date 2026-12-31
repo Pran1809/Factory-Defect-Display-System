@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api, fmtDateTime } from '../api'
 import AdminShell from '../components/AdminShell'
 import Modal from '../components/Modal'
+import TafeLogin from '../components/TafeLogin'
 import { useToast } from '../components/Toast'
 
 const STATUS = {
@@ -138,8 +139,7 @@ export default function SyncPage() {
 
       {status && !status.configured && (
         <div className="callout callout-amber">
-          <strong>TAFE Channel is not set up yet.</strong> Add <code>TAFE_USER</code> and <code>TAFE_PASS</code> to the server settings
-          ({status.where === 'vercel' ? 'Vercel → Settings → Environment Variables, then redeploy' : 'backend\\.env, then restart the server'}).
+          <strong>TAFE Channel is not set up yet.</strong> Enter the TAFE login below to start syncing.
         </div>
       )}
 
@@ -184,6 +184,8 @@ export default function SyncPage() {
           </section>
         </div>
       )}
+
+      {status?.login && <TafeLogin login={status.login} syncing={busy || status.busy} onChanged={load} />}
 
       <Modal open={!!ask} onClose={() => setAsk(null)} title="Start a TAFE sync?" closeOnBackdrop={false}
         footer={<>

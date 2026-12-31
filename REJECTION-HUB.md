@@ -17,7 +17,7 @@ still works: the TV display, the public dashboard, Hindi and Tamil, and photos m
 ## 1. How the weekly sync works (since 18/12/2026)
 
 1. Every **Sunday at 17:00 India time** (`TAFE_SYNC_WEEKDAY=sun`, `TAFE_SYNC_TIMES=17:00`) the server signs in to
-   TAFE Channel with `TAFE_USER` / `TAFE_PASS`. On Vercel the crons in `vercel.json` call it on Sundays at 17:00,
+   TAFE Channel with the saved TAFE login (section 4a). On Vercel the crons in `vercel.json` call it on Sundays at 17:00,
    18:00, 19:00 and 20:00; the later calls continue or retry the same run (on the Hobby plan a call can come at any
    minute of its hour).
 2. It reads the **last 8 days** (`TAFE_WEEKLY_DAYS`), Sunday to Sunday, for each plant (`TAFE_PLANTS`):
@@ -118,7 +118,8 @@ Everything from PPP stays the same. New:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TAFE_USER`, `TAFE_PASS` | – | **Required.** TAFE Channel sign-in. Secret: never in GitHub, chat or screenshots |
+| `TAFE_CRED_KEY` | – | **Required on Vercel** to save the TAFE login in the app: 32+ random characters, **Sensitive**. Encrypts the login (section 4a) |
+| `TAFE_USER`, `TAFE_PASS` | – | Old way to set the TAFE login, used only until one is saved in the app. Then delete both. Secret: never in GitHub, chat or screenshots |
 | `TAFE_PLANTS` | `1000,1030` | Plant codes to read |
 | `TAFE_SYNC_DAYS` | `3` | Days each scheduled sync looks back |
 | `TAFE_SYNC_TIMES` | `07:00,13:00` | India time, used by the PC scheduler |
@@ -128,6 +129,20 @@ Everything from PPP stays the same. New:
 | `CRON_SECRET` | – | **Needed on Vercel for the daily schedule.** Long random value; Vercel Cron sends it, other callers are refused. While it is not set, every scheduled call is refused (so nothing syncs by itself) |
 | `TAFE_URL`, `TAFE_COMPANY`, `TAFE_VENDOR` | TAFE defaults | Only if TAFE changes them |
 | `FUNCTION_MAX_SECONDS` | `300` | Must match `maxDuration` in `vercel.json` |
+
+## 4a. Changing the TAFE login (can be changed, never read)
+
+An administrator changes it under **TAFE sync → Change TAFE login**, with their own admin password. TAFE is asked once
+whether the new login works; only then is it saved. No page, address or log ever shows the user name or password.
+
+- **Where it is:** encrypted in the database (`app_settings`, row `tafe_login`). The key, `TAFE_CRED_KEY`, is only in
+  Vercel. Whoever has **both** the Vercel project and the database can decrypt it, so keep those accounts few, with 2FA.
+- **Key lost or changed:** nothing else breaks. Set a new key, redeploy and enter the TAFE login again.
+- **TAFE refuses the login during a sync:** Auto Sync pauses (the page says so) until the login is changed or a manual
+  sync works, so a wrong password is not repeated until TAFE locks the account. After 3 refused new logins the page
+  waits 30 minutes.
+- **First time:** add `TAFE_CRED_KEY`, redeploy, enter the login on the page, run a sync, then delete `TAFE_USER` and
+  `TAFE_PASS` from Vercel and redeploy. No database migration is needed.
 
 ## 4. Deploying on Vercel (upgrade of the existing site)
 
@@ -146,7 +161,7 @@ Follow `DEPLOY-VERCEL.md` for the settings, with these differences:
      regions, so measure the speed on a Preview deployment first.
    - Keep the existing CA certificate (`backend/certs/supabase-ca.crt`); it belongs to the existing project.
 3. Keep the existing variables. Make sure `AUTO_MIGRATE=false` is set, and add `FUNCTION_MAX_SECONDS=300`.
-   **Later, only after approval:** `TAFE_USER`, `TAFE_PASS` (mark it **Sensitive**) and then `CRON_SECRET`
+   **Later, only after approval:** `TAFE_CRED_KEY` (mark it **Sensitive**; then enter the TAFE login in the app, section 4a) and then `CRON_SECRET`
    (32+ random characters, **Sensitive**) to switch on the daily schedule.
 4. **Migrations:** back up first, then run the two new migrations (`0009`, `0010`) from the PC against the existing
    database (exact commands: `PRODUCTION-UPGRADE-PLAN.md`, Appendix B). Both only add tables and columns; every
