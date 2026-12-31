@@ -26,7 +26,8 @@ from sqlalchemy.orm import Session, selectinload
 from ..config import get_settings
 from ..db import utcnow
 from ..models import PUBLISHED, TAFE, AppSetting, Complaint, SyncRun, TafeNotification
-from .tafe.client import OutOfTime, TafeClient, TafeLoginError
+from . import tafe_login
+from .tafe.client import OutOfTime, TafeClient, TafeLoginError, TafeRejected
 from .tafe.jsf import SessionExpired, TafeError, clean_lot, norm_notification, parse_date, parse_int
 from .tafe_complaints import LABELS, ai_process, apply_notification, jdump, jload, locked, needs_ai, unchanged, values_from
 
@@ -126,6 +127,14 @@ def _take_session(run_id: int) -> dict | None:
 def _keep_session(run_id: int, client: TafeClient, lists: dict) -> None:
     with _SESSIONS_LOCK:
         _SESSIONS[run_id] = {"client": client, "lists": lists, "at": time.monotonic()}
+
+
+def forget_sessions() -> None:
+    """Close every kept TAFE session (the login was changed: the next call signs in with the new one)."""
+    with _SESSIONS_LOCK:
+        for s in _SESSIONS.values():
+            s["client"].close()
+        _SESSIONS.clear()
 
 
 # ---------------------------------------------------------------- planning
@@ -249,6 +258,9 @@ def scheduled_tick(db: Session, now: datetime | None = None, budget: float | Non
         return None
     key = f"schedule-{slot.strftime('%Y%m%d-%H%M')}"
     run = db.execute(select(SyncRun).where(SyncRun.run_key == key)).scalar_one_or_none()
+    if (run is None or run.status != "done") and tafe_login.paused(db):
+        log.warning("Auto Sync is paused: TAFE refused the saved login. Change it on the TAFE sync page.")
+        return run   # trying the same wrong password again could lock the TAFE account
     if run is None:
         if busy_run(db):
             return None
@@ -417,9 +429,10 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
             save()
             if u["kind"] in ("tips", "resp"):
                 if client is None:
-                    client = TafeClient(deadline, note)
+                    client = TafeClient(deadline, note, tafe_login.current(db))
                 if not client.logged_in:
                     client.login()
+                    tafe_login.note_accepted(db)
                 expired = errors = 0
                 while True:
                     try:
@@ -508,6 +521,8 @@ def execute(db: Session, run_id: int, budget: float | None = None) -> SyncRun:
         save("partial")
     except TafeLoginError as e:
         note(str(e))
+        if isinstance(e, TafeRejected):   # Auto Sync waits until the login is changed (see tafe_login.paused)
+            tafe_login.note_rejected(db, tafe_login.Login(client._user, client._password))   # the login really used
         status = "failed"
         save("failed", str(e))
     except Exception as e:  # noqa: BLE001 - a broken run must never stay "running"
@@ -1211,8 +1226,9 @@ def preview(db: Session, date_from: date, date_to: date, plants: list[str] | Non
         if session.new or session.dirty or session.deleted:
             raise PreviewWrite("a preview must not change the database")
 
+    login = tafe_login.current(db)
     event.listen(db, "before_flush", refuse_writes)
-    client = TafeClient(deadline, note)
+    client = TafeClient(deadline, note, login)
     lists: dict = {}
     found: dict[str, TafeNotification] = {}
     order: list[str] = []

@@ -452,6 +452,9 @@
 .doc-rows { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
 .doc-rows ol { padding-left: 20px; display: grid; gap: 4px; }
 @media (max-width: 640px) { .hbar { grid-template-columns: 100px 1fr 32px 44px; } .kv > div { grid-template-columns: 1fr; } }
+.stack-form { display: grid; gap: 14px; }
+.stack-form > p { margin: 0; }
+.panel.tafe-login { margin: 16px 0; }
 .dash-head + .sync-grid, .dash-head + .panel, .dash-head + .callout { margin-top: 16px; }
 
 /* Translation toolbar (both languages of one part) and history */

@@ -4,16 +4,19 @@ import logging
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings, on_vercel
 from ..db import get_db
-from ..models import SyncRun
-from ..security import require_admin
+from ..models import Administrator, SyncRun
+from ..security import LoginThrottle, require_admin, verify_password
+from ..services import tafe_login
+from ..services.tafe.client import OutOfTime, TafeRejected
+from ..services.tafe.jsf import TafeError
 from ..services.tafe_sync import (
-    LARGE_SYNC_DAYS, RangeError, SyncBusy, busy_run, check_range, execute, now_ist, preview, reopen_failed, run_json,
+    LARGE_SYNC_DAYS, RangeError, SyncBusy, _lock_starts, busy_run, check_range, execute, forget_sessions, now_ist, preview, reopen_failed, run_json,
     next_scheduled, scheduled_tick, start_manual, weekday_number, yesterday_ist,
 )
 
@@ -37,7 +40,7 @@ def sync_status(db: Session = Depends(get_db), admin=Depends(require_admin)):
     s = get_settings()
     runs = db.execute(select(SyncRun).order_by(SyncRun.id.desc()).limit(1)).scalars().all()
     return {
-        "configured": s.tafe_configured, "tafe_url": s.tafe_url, "plants": s.tafe_plant_list,
+        "configured": tafe_login.configured(db), "login": tafe_login.describe(db), "tafe_url": s.tafe_url, "plants": s.tafe_plant_list,
         "company": s.tafe_company, "sync_days": s.tafe_sync_days,
         "schedule_scope": "weekly" if weekday_number(s.tafe_sync_weekday) is not None else "yesterday",
         "schedule_day": yesterday_ist().isoformat(),
@@ -83,10 +86,74 @@ def _plan(body: SyncIn) -> tuple[date, date, dict]:
                      "old": r["old"], "reasons": r["reasons"]}
 
 
-def _need_tafe() -> None:
-    if not get_settings().tafe_configured:
-        err(409, "tafe_not_configured", "TAFE Channel is not set up. Add TAFE_USER and TAFE_PASS to the server "
-            "settings (backend/.env on the PC, Environment Variables on Vercel).")
+def _need_tafe(db: Session) -> None:
+    try:
+        login = tafe_login.current(db)
+    except tafe_login.LoginUnreadable as e:
+        err(409, "tafe_login_unreadable", str(e))
+    if login is None:
+        err(409, "tafe_not_configured", "TAFE Channel is not set up. Enter the TAFE login on the TAFE sync page.")
+
+
+# ---------------------------------------------------------------- the TAFE login: can be changed, never read
+
+admin_password_throttle = LoginThrottle(max_failures=5)
+
+
+class TafeLoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=100, repr=False)
+    password: SecretStr = Field(min_length=1, max_length=200)
+    admin_password: SecretStr = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def check(self):
+        if not self.username.strip() or not self.password.get_secret_value().strip():
+            raise ValueError("Enter the TAFE user name and password.")
+        return self
+
+
+@router.put("/api/admin/tafe-login")
+def change_tafe_login(body: TafeLoginIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    """Replace the TAFE login. Needs the administrator's own password, and is saved (encrypted) only after TAFE
+    accepted it. The answer never contains the login; there is no address that returns it."""
+    admin_id = admin.id
+    key = f"admin-{admin_id}"
+    if admin_password_throttle.blocked(key):
+        err(429, "too_many_attempts", "Too many wrong passwords. Try again in 15 minutes.")
+    if not verify_password(body.admin_password.get_secret_value(), db.get(Administrator, admin_id).password_hash):
+        admin_password_throttle.fail(key)
+        err(400, "wrong_password", "Your own admin password is incorrect. Nothing was changed.")
+    admin_password_throttle.reset(key)
+    get_settings().resolved_tafe_cred_key()   # missing on Vercel: a clear 503 before TAFE is contacted
+    busy = "A TAFE sync is running. Change the login after it has finished."
+    if busy_run(db):
+        err(409, "sync_busy", busy)
+    if tafe_login.too_many_tries(db):
+        err(429, "too_many_attempts", "TAFE refused 3 logins in the last 30 minutes. Wait 30 minutes, so that the TAFE "
+            "account is not locked, and check the login on the TAFE website first.")
+    db.rollback()   # no database transaction stays open while TAFE answers
+    login = tafe_login.Login(body.username.strip(), body.password.get_secret_value())
+    try:
+        tafe_login.check_with_tafe(login)
+    except TafeRejected:
+        left = tafe_login.note_failed_try(db)
+        log.warning("admin %s: TAFE refused a new TAFE login (nothing saved)", admin_id)
+        err(400, "tafe_login_rejected", "TAFE did not accept this user name and password. Nothing was changed. "
+            + (f"{left} more {'try' if left == 1 else 'tries'} before a 30 minute wait." if left
+               else "Wait 30 minutes before the next try."))
+    except (TafeError, OutOfTime) as e:
+        log.warning("admin %s: a new TAFE login could not be checked (%s)", admin_id, type(e).__name__)
+        err(502, "tafe_unreachable", "TAFE gave no clear answer, so the new login could not be checked. Nothing was "
+            "changed. Try again in a few minutes.")
+    _lock_starts(db)   # no sync can start between this check and the save
+    if busy_run(db):
+        db.rollback()
+        err(409, "sync_busy", busy)
+    tafe_login.save(db, login, admin_id)
+    db.commit()
+    forget_sessions()
+    log.info("admin %s changed the TAFE login", admin_id)
+    return tafe_login.describe(db)
 
 
 def _confirmations(body: SyncIn, plan: dict) -> None:
@@ -106,7 +173,7 @@ def sync_plan(body: SyncIn, admin=Depends(require_admin)):
 def sync_preview(body: SyncIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
     """Dry run: reads TAFE like a sync and answers what the sync WOULD create / update / leave unchanged / skip.
     Nothing is saved: no notification, complaint, sync run or log (see tafe_sync.preview)."""
-    _need_tafe()
+    _need_tafe(db)
     frm, to, plan = _plan(body)
     _confirmations(body, plan)
     if busy_run(db):
@@ -121,7 +188,7 @@ def sync_preview(body: SyncIn, db: Session = Depends(get_db), admin=Depends(requ
 
 @router.post("/api/admin/sync/start")
 def sync_start(body: SyncIn, db: Session = Depends(get_db), admin=Depends(require_admin)):
-    _need_tafe()
+    _need_tafe(db)
     frm, to, plan = _plan(body)
     n_days = plan["days"]
     # A sync reads TAFE for minutes, so it never starts from a stray or repeated request: the Sync page sends
@@ -143,7 +210,7 @@ def sync_continue(run_id: int, db: Session = Depends(get_db), admin=Depends(requ
         err(404, "not_found", "Sync run not found.")
     if run.status == "done":
         return run_json(run)
-    _need_tafe()   # before anything is changed: a clear answer, not a run marked failed
+    _need_tafe(db)   # before anything is changed: a clear answer, not a run marked failed
     other = busy_run(db, exclude=run.id)
     if other:
         err(409, "sync_busy", "Another TAFE sync is running. Continue this one after it has finished.")
@@ -269,7 +336,7 @@ def cron_tafe_sync(request: Request, db: Session = Depends(get_db)):
     sent = request.headers.get("authorization", "")
     if not hmac.compare_digest(sent.encode(), f"Bearer {secret}".encode()):
         err(401, "unauthorized", "Not allowed.")
-    if not s.tafe_configured:
-        return {"ok": False, "message": "TAFE_USER / TAFE_PASS not set"}
+    if not tafe_login.configured(db):
+        return {"ok": False, "message": "The TAFE login is not set"}
     run = scheduled_tick(db, budget=_budget())
     return {"ok": True, "run": None if run is None else {"key": run.run_key, "status": run.status}}

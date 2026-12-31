@@ -74,6 +74,7 @@ os.environ.update({
     "DATABASE_SSL": "auto",
     "AUTO_TRANSLATE": "false", "AUTO_APPROVE_TRANSLATIONS": "false",
     "TAFE_SCHEDULER": "false", "TAFE_USER": "", "TAFE_PASS": "", "CRON_SECRET": "",
+    "TAFE_CRED_KEY": "test-tafe-cred-key-0123456789-abcdefghij",
 })
 
 

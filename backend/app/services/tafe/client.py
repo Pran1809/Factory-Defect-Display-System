@@ -1,7 +1,7 @@
 """HTTP session with TAFE Channel: sign-in, cookies, time limits, retries and session-expiry detection.
 
 READ-ONLY: this module only signs in and sends the same search requests the portal's own pages send.
-The password is read from the settings and sent only to TAFE's sign-in form. It is never logged.
+The login is given by the caller (see services/tafe_login.py) and sent only to TAFE's sign-in form. It is never logged.
 """
 import logging
 import time
@@ -20,6 +20,10 @@ class TafeLoginError(TafeError):
     pass
 
 
+class TafeRejected(TafeLoginError):
+    """TAFE answered, and refused the user name or password."""
+
+
 class OutOfTime(Exception):
     """The time this call may use is nearly over. The sync saves its place and continues in the next call."""
 
@@ -29,11 +33,13 @@ AJAX_HEADERS = {"X-Requested-With": "XMLHttpRequest", "Faces-Request": "partial/
 
 
 class TafeClient:
-    def __init__(self, deadline: float | None = None, note=None):
+    def __init__(self, deadline: float | None = None, note=None, login=None):
+        """login: anything with .user and .password; without it TAFE_USER / TAFE_PASS from the settings."""
         s = get_settings()
-        if not s.tafe_configured:
-            raise TafeLoginError("TAFE Channel is not set up: add TAFE_USER and TAFE_PASS to the settings "
-                                 "(backend/.env on the PC, Environment Variables on Vercel).")
+        if login is None and not s.tafe_configured:
+            raise TafeLoginError("TAFE Channel is not set up: enter the TAFE login on the TAFE sync page.")
+        self._user = login.user if login is not None else s.tafe_user.strip()
+        self._password = login.password if login is not None else s.tafe_pass
         self.base = s.tafe_url.rstrip("/")
         self.deadline = deadline
         self.note = note or (lambda msg: None)
@@ -107,7 +113,6 @@ class TafeClient:
 
     # ------------------------------------------------------------ sign in
     def login(self) -> None:
-        s = get_settings()
         page = self._send("GET", "/").text
         form = None
         for tag in soup(page).find_all("form"):
@@ -135,8 +140,8 @@ class TafeClient:
                 user_name = name
             elif kind == "submit" and not submit:
                 submit = (name, el.get("value") or "Log In")
-        fields[user_name or "username"] = s.tafe_user.strip()
-        fields[pass_name or "password"] = s.tafe_pass
+        fields[user_name or "username"] = self._user
+        fields[pass_name or "password"] = self._password
         name, value = submit or ("submit_login", "Log In")
         fields[name] = value
         action = form.get("action") or "/"
@@ -144,8 +149,10 @@ class TafeClient:
         if has_login_form(r.text):
             msg = clean(" ".join(t.get_text(" ") for t in soup(r.text).select(".error, .portlet-msg-error, .errorMessage")))
             self.debug("login-failed", r.text)
-            raise TafeLoginError("TAFE Channel did not accept the sign-in. Check TAFE_USER and TAFE_PASS"
-                                 + (f" (TAFE says: {msg[:120]})" if msg else "") + ".")
+            for secret in (self._password, self._user):   # in case TAFE repeats what was typed
+                msg = msg.replace(secret, "***") if secret else msg
+            raise TafeRejected("TAFE Channel did not accept the sign-in. Check the TAFE user name and password"
+                               + (f" (TAFE says: {msg[:120]})" if msg else "") + ".")
         self.logged_in = True
         self.note("signed in to TAFE Channel")
 
