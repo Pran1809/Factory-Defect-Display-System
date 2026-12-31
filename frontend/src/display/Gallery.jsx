@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FittedImage } from '../components/PhotoMark'
 import { SLIDE_SECONDS, recall, remember, useCycle, useTv } from './tv'
+import { count, event } from './diagnostics'
+import { videoFailed, videoOk } from './recovery'
 
 /**
  * Photos and videos of ONE defective part (or of the whole complaint) inside the complaint slide.
@@ -23,6 +25,18 @@ const MARK = {
   correct: { cls: 'is-correct', symbol: '✓', text: 'CORRECT' },
   defective: { cls: 'is-incorrect', symbol: '✕', text: 'INCORRECT' },
 }
+/** A photo that did not load is asked for once more at a new address: the server then signs a fresh link. */
+export function withRetry(url, tag) {
+  return `${url}${url.includes('?') ? '&' : '?'}retry=${tag}`
+}
+function retryPhotoOnce(e) {
+  const img = e.currentTarget
+  if (img.dataset.retried) return
+  img.dataset.retried = '1'
+  count('photoRetry')
+  img.src = withRetry(img.getAttribute('src'), Date.now().toString(36))
+}
+
 const counts = (list) => {
   const photos = list.filter((m) => m.media_type === 'image').length
   const videos = list.length - photos
@@ -166,7 +180,7 @@ function CompareTile({ item, n, onOpen, large = false, bare = false }) {
       <span className="tv-tile-media">
         {video
           ? <TvVideo item={item} single onBusy={() => {}} onDone={() => {}} />
-          : <img src={item.url} alt={`${mark ? mark.text.toLowerCase() + ' part: ' : ''}${item.original_filename}`} draggable="false" />}
+          : <img src={item.url} alt={`${mark ? mark.text.toLowerCase() + ' part: ' : ''}${item.original_filename}`} draggable="false" onError={retryPhotoOnce} />}
         {bare && video && <span className="tv-tile-tag">▶ VIDEO</span>}
       </span>
     </Tag>
@@ -212,7 +226,7 @@ function SequenceGallery({ id, items, title, side = false, pick, onShow }) {
         {video
           ? <TvVideo key={item.id} item={item} single={!many} onBusy={setBusy} onDone={() => { setBusy(false); setI((i + 1) % items.length) }} />
           : <div key={item.id} className="tv-photo fade-in">
-              {item.label ? <FittedImage src={item.url} alt={item.original_filename} kind={item.label} badgeSize="auto" /> : <img src={item.url} alt={item.original_filename} draggable="false" />}
+              {item.label ? <FittedImage src={item.url} alt={item.original_filename} kind={item.label} badgeSize="auto" onError={retryPhotoOnce} /> : <img src={item.url} alt={item.original_filename} draggable="false" onError={retryPhotoOnce} />}
             </div>}
       </div>
       {many && (
@@ -250,11 +264,24 @@ export function unloadVideo(v, url) {
 }
 
 // A TV browser can pause or freeze a video on its own after running for a while. The player is looked at every
-// CHECK_MS; if a video that should be running has not moved, it is asked to play again, and then replaced.
+// CHECK_MS; if a video that should be running has not moved, it is asked to play again, and then replaced (at a new
+// address, so the server signs a fresh link). When the last replacement does not move either, the video gives up
+// for this showing: the screen says so and recovery.js is told (several in a row lead to a fresh page load).
 const CHECK_MS = 2000
 const PLAY_AGAIN_AFTER = 2  // checks without movement (4 s)
 const NEW_PLAYER_AFTER = 5  // checks without movement (10 s)
 const MAX_NEW_PLAYERS = 2   // per showing, so a file that really cannot play is not reloaded for ever
+const GIVE_UP_AFTER = 8     // checks without movement of the last replacement (16 s)
+const PLAYED_OK_AFTER = 3   // seconds of real playback that count as "this video works"
+// ?onedecoder=0 restores the earlier behaviour. Otherwise only ONE video uses the decoder: a video that does not
+// start by itself loads nothing until a worker plays it (its tile stays black, with the same controls and label),
+// and a video that starts playing pauses any other playing video.
+const ONE_DECODER = new URLSearchParams(location.search).get('onedecoder') !== '0'
+
+function pauseOtherVideos(v) {
+  if (!ONE_DECODER) return
+  document.querySelectorAll('video').forEach((o) => { if (o !== v && !o.paused) { try { o.pause() } catch { /* gone */ } } })
+}
 
 /**
  * A video with its own controls. It starts by itself (muted) when no other video is doing so and nobody is using the
@@ -268,23 +295,26 @@ function TvVideo({ item, single, onBusy, onDone }) {
   heldRef.current = held
   const [failed, setFailed] = useState(false)
   const [take, setTake] = useState(0) // a new number gives a completely new <video> element
+  const gaveUp = useRef(false) // this showing has given up (once; the watch stops too)
   const mounted = useRef(Date.now().toString(36))
   const key = `v-${item.id}`
   const freeSlot = () => { if (slot.current === item.id) slot.current = null }
   // A replacement player asks at a new address, so the browser cannot answer from memory with the link that just
   // failed: the server hands out a fresh one. The first player keeps the normal address (and the browser's cache).
-  const src = take ? `${item.url}${item.url.includes('?') ? '&' : '?'}retry=${mounted.current}-${take}` : item.url
+  const src = take ? withRetry(item.url, `${mounted.current}-${take}`) : item.url
 
   useEffect(() => {
     const v = ref.current
     v.muted = true
     let replaced = false
+    const byItself = !heldRef.current && slot.current == null // this one should keep running
+    if (ONE_DECODER && byItself) v.preload = 'metadata' // the others stay at 'none' and load nothing yet
     const seek = () => {
       // A short clip starts from its beginning every time: it fits in the slide anyway, and jumping into the middle
       // of a file is where weak TV players stick. Only a long video continues where it stopped.
       const at = v.duration > SLIDE_SECONDS ? recall(key) : 0
       if (at) v.currentTime = Math.min(at, v.duration - 1)
-      else if (v.paused) v.currentTime = 0.05 // not starting by itself: show a picture, not a black box
+      else if (v.paused && (!ONE_DECODER || byItself)) v.currentTime = 0.05 // show a picture, not a black box
     }
     if (v.readyState >= 1) seek()
     else v.addEventListener('loadedmetadata', seek, { once: true })
@@ -293,25 +323,35 @@ function TvVideo({ item, single, onBusy, onDone }) {
       if (slot.current == null) slot.current = item.id
       Promise.resolve(v.play()).then(() => { if (slot.current === item.id) onBusy(true) }).catch(freeSlot)
     }
-    const byItself = !heldRef.current && slot.current == null // this one should keep running
     if (byItself) play()
 
-    let last = -1, lastDrawn = -1, still = 0
+    let last = -1, lastDrawn = -1, still = 0, okSent = false
     const watch = byItself && setInterval(() => {
-      if (heldRef.current || document.hidden) { still = 0; return } // a worker is in charge
+      if (gaveUp.current) { clearInterval(watch); return }
+      if (heldRef.current || document.hidden || v.ended) { still = 0; return } // a worker is in charge
       // Running means the time moves AND pictures are decoded: a TV can count the seconds with a black picture.
       const drawn = v.getVideoPlaybackQuality?.().totalVideoFrames
       const moving = v.currentTime !== last && (drawn === undefined || drawn !== lastDrawn)
       last = v.currentTime
       lastDrawn = drawn
-      if (moving) { still = 0; return }
+      if (moving) {
+        still = 0
+        if (!okSent && v.currentTime >= PLAYED_OK_AFTER) { okSent = true; videoOk() }
+        return
+      }
       still += 1
-      if (still === PLAY_AGAIN_AFTER) play()
+      count('videoStillSec', CHECK_MS / 1000)
+      if (still === PLAY_AGAIN_AFTER) { count('videoStall'); play() }
       else if (still >= NEW_PLAYER_AFTER && take < MAX_NEW_PLAYERS) {
         replaced = true
         clearInterval(watch)
+        count('videoNewPlayer')
+        event('videoNewPlayer', { id: item.id, take: take + 1, readyState: v.readyState, networkState: v.networkState })
         setFailed(false)
         setTake(take + 1)
+      } else if (still >= GIVE_UP_AFTER && take >= MAX_NEW_PLAYERS) {
+        clearInterval(watch)
+        giveUp()
       }
     }, CHECK_MS)
 
@@ -326,6 +366,20 @@ function TvVideo({ item, single, onBusy, onDone }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id, take])
 
+  // All retries used for this showing: say so on the screen, let go of the player, and move on.
+  const giveUp = (advance = true) => {
+    if (gaveUp.current) return
+    gaveUp.current = true
+    const v = ref.current
+    freeSlot()
+    release(item.id)
+    onBusy(false)
+    setFailed(true)
+    videoFailed(item.id)
+    if (v) unloadVideo(v, v.getAttribute('src'))
+    if (advance && !single) onDone()
+  }
+
   // A worker used the controls: wait for the video while it plays.
   const used = () => {
     touch()
@@ -333,8 +387,10 @@ function TvVideo({ item, single, onBusy, onDone }) {
   }
   return (
     <div className="tv-video" onPointerDownCapture={used} onKeyDownCapture={used}>
-      <video key={take} ref={ref} src={src} controls muted playsInline preload="metadata" loop={single && !held}
-        onPlay={() => { if (heldRef.current) engage(item.id) }}
+      <video key={take} ref={ref} src={src} controls muted playsInline preload={ONE_DECODER ? 'none' : 'metadata'} loop={single && !held}
+        onPlay={(e) => { pauseOtherVideos(e.currentTarget); if (heldRef.current) engage(item.id) }}
+        onPlaying={() => count('videoPlaying')}
+        onWaiting={() => count('videoWaiting')}
         onPause={(e) => { if (!e.currentTarget.ended) { release(item.id); freeSlot(); onBusy(false) } }}
         onEnded={(e) => {
           release(item.id)
@@ -342,12 +398,15 @@ function TvVideo({ item, single, onBusy, onDone }) {
           if (single) e.currentTarget.play().catch(() => {})
           else { freeSlot(); onDone() }
         }}
-        onError={() => {
+        onError={(e) => {
+          const code = e.currentTarget.error?.code
+          count('videoError')
+          event('videoError', { id: item.id, code, take })
           freeSlot()
           release(item.id)
           onBusy(false)
           if (take < MAX_NEW_PLAYERS) setTake(take + 1) // often an expired link: ask for a fresh one first
-          else setFailed(true)
+          else giveUp(false) // as before: the message stays until the gallery moves on
         }} />
       {failed && <p className="tv-video-failed">This screen cannot play “{item.original_filename}”.</p>}
     </div>

@@ -231,3 +231,7 @@ button.tv-tile { cursor: zoom-in; }
 
 /* a defect TAFE reported more than once (weekly sync: repeats are counted together) */
 .tv-qty.tv-repeat { background: #7c2d12; color: #fff; margin-left: 8px; }
+
+/* ?diag=1: TV diagnostics panel. Over the screen, cannot be clicked, does not move anything underneath. */
+.tv-diag { position: fixed; left: 8px; top: 8px; z-index: 9999; max-width: calc(100vw - 16px); pointer-events: none; padding: 8px 12px; border-radius: 8px; background: rgba(0, 0, 0, 0.82); color: #e8f0ff; font: 13px/1.45 monospace; white-space: normal; word-break: break-word; }
+.tv-diag > div { margin-top: 2px; }
